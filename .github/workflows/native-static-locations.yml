@@ -89,7 +89,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          cmake -S native-static-locations -B build/static-locations -A x64 -DGCET_BUILD_PLUGIN=ON
+          cmake -S native-static-locations -B build/static-locations -A x64 -DGCET_BUILD_PLUGIN=ON -DGCET_NATIVE_DIAGNOSTICS=OFF
           if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed' }
           cmake --build build/static-locations --config Release --parallel 2
           if ($LASTEXITCODE -ne 0) { throw 'RED4ext plugin build failed' }
@@ -132,7 +132,13 @@ jobs:
           foreach ($api in @('GCETObserverPrepare','GCETObserverBind','GCETObserverSetDemand','GCETObserverRelease','GCETObserverRetire')) {
             if (!$binary.Contains($api)) { throw "Compiled observer lifecycle ABI missing $api" }
           }
-          Write-Host 'Compiled native typed Vector4 and observer lifecycle ABI verified.'
+          foreach ($marker in @('GCETBlackboardRegistryProbeV1','G-NativeRuntime DIAG ABI lane=','G-NativeRuntime DIAG Blackboard phase=','G-NativeRuntime DIAG cumulative summary boundary=')) {
+            if ($binary.Contains($marker)) { throw "Temporary diagnostic marker present in quiet DLL: $marker" }
+          }
+          foreach ($api in @('GCETReadSharedPlayerPoseV1','GCETReadPlayerPositionEulerV1','GCETReadBlackboard4IntV1','GCETReadBlackboard3IntBoolV1')) {
+            if (!$binary.Contains($api)) { throw "Compiled ordered producer ABI missing $api" }
+          }
+          Write-Host 'Compiled native typed Vector4, observer lifecycle, ordered producer ABI and quiet diagnostic contract verified.'
       - name: Stage isolated native payload
         shell: pwsh
         run: |

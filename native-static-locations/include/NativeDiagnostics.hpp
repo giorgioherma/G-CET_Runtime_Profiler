@@ -5,7 +5,12 @@
 #include <cstdio>
 #include <cstddef>
 
+#ifndef GCET_NATIVE_DIAGNOSTICS
+#define GCET_NATIVE_DIAGNOSTICS 0
+#endif
+
 namespace gcet::diagnostics {
+inline constexpr bool Enabled = GCET_NATIVE_DIAGNOSTICS != 0;
 // Fixed-size process-lifetime counters. No heap, polling, locks or log writes
 // on repeat observations. Only the first occurrence per lane/reason is logged.
 // Summaries are cumulative (not per capture); session boundaries label them.
@@ -66,7 +71,33 @@ public:
         }
     }
 };
+// Production retains a cold-path sink for registration errors/status only.
+// No atomic counters, detail claims or summaries in the normal hot path.
+class QuietCounters {
+    std::atomic<Sink> sink_{nullptr};
+public:
+    void SetSink(Sink sink) noexcept {sink_.store(sink,std::memory_order_release);}
+    constexpr uint64_t Get(Lane,Code) const noexcept {return 0;}
+    constexpr void Record(Lane,Code) noexcept {}
+    constexpr bool ClaimDetail(Lane,size_t) noexcept {return false;}
+    void Detail(const char* line) const noexcept {if(auto sink=sink_.load(std::memory_order_acquire))sink(line);}
+    constexpr void Summary(const char*) const noexcept {}
+};
+#if GCET_NATIVE_DIAGNOSTICS
 inline Counters counters;
+#else
+inline QuietCounters counters;
+#endif
+// Registration is cold and must remain diagnosable even in quiet builds.
+inline void Registration(Lane lane,Code code) noexcept {
+    if constexpr(Enabled) counters.Record(lane,code);
+    else {
+        char line[192];
+        std::snprintf(line,sizeof(line),"G-NativeRuntime registration lane=%s code=%s",
+            LaneNames[static_cast<size_t>(lane)],CodeNames[static_cast<size_t>(code)]);
+        counters.Detail(line);
+    }
+}
 inline void Record(Lane l,Code c) noexcept {counters.Record(l,c);}
 inline void Outcome(Lane l,bool ok) noexcept {Record(l,ok?Code::Complete:Code::Failed);}
 }

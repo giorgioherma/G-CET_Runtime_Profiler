@@ -33,4 +33,22 @@ int main(){
     Require(refused&&zero&&success);
     auto n=messages.size();c.SetSink(nullptr);c.Record(Lane::Board4Int,Code::Attempt);c.Summary("disabled");
     Require(messages.size()==n&&c.Get(Lane::Board4Int,Code::Attempt)==1);
+    messages.clear();
+    counters.SetSink(Capture);
+    for(int i=0;i<10000;++i){Record(Lane::Running,Code::Attempt);Outcome(Lane::SharedPose,true);}
+    if constexpr(Enabled){
+        Require(counters.Get(Lane::Running,Code::Attempt)==10000);
+        Require(counters.Get(Lane::SharedPose,Code::Complete)==10000);
+        Require(counters.ClaimDetail(Lane::SharedPose,0));
+        Require(messages.size()==2);
+    }else{
+        Require(counters.Get(Lane::Running,Code::Attempt)==0);
+        Require(counters.Get(Lane::SharedPose,Code::Complete)==0);
+        Require(!counters.ClaimDetail(Lane::SharedPose,0));
+        counters.Summary("quiet");
+        Require(messages.empty());
+    }
+    Registration(Lane::Board4Int,Code::RegisterTypeMissing);
+    Require(messages.back().find("RegisterTypeMissing")!=std::string::npos);
+    counters.SetSink(nullptr);
 }

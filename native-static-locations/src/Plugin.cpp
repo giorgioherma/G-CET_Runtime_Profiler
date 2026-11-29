@@ -56,6 +56,7 @@ namespace {
         if(g_logger&&g_logger->Info)g_logger->Info(g_handle,message);
     }
     void DiagnosticSummary(const char* boundary){
+        if constexpr(!gcet::diagnostics::Enabled) return;
         gcet::diagnostics::counters.Summary(boundary);
         char line[384];
         std::snprintf(line,sizeof(line),
@@ -680,7 +681,8 @@ namespace {
         RegisterFunction("GCETPlayerVector4Valid",PlayerVector4Valid,"Bool",nullptr,nullptr,0);
         RegisterFunction("GCETPlayerPositionCacheHits",PlayerPositionCacheHits,"Int64",nullptr,nullptr,0);
         RegisterFunction("GCETPlayerPositionEngineReads",PlayerPositionEngineReads,"Int64",nullptr,nullptr,0);
-        DiagnosticLog("G-NativeRuntime DIAG legacy/static/player RTTI registration sequence finished; typed producer registration outcomes above");
+        if constexpr(gcet::diagnostics::Enabled)
+            DiagnosticLog("G-NativeRuntime DIAG legacy/static/player RTTI registration sequence finished; typed producer registration outcomes above");
 
     }
     bool LoadData() {
@@ -745,7 +747,9 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
         g_handle=handle;
         g_logger=sdk?sdk->logger:nullptr;
         gcet::diagnostics::counters.SetSink(DiagnosticLog);
-        DiagnosticLog("G-NativeRuntime DIAG v2 enabled; cumulative counters; CET 1.37.1 ABI snapshots; no safety bypass");
+        if constexpr(gcet::diagnostics::Enabled)
+            DiagnosticLog("G-NativeRuntime DIAG v2 enabled; cumulative counters; CET 1.37.1 ABI snapshots; no safety bypass");
+        else Log("G-NativeRuntime: native hot-path diagnostics disabled");
         if(!LoadData()) { gcet::diagnostics::counters.SetSink(nullptr);g_logger=nullptr; return false; }
         if(g_loaded) {
             if(g_manifestStatus == gcet::static_locations::ManifestLoadStatus::Missing)

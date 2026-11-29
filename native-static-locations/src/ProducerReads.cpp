@@ -238,7 +238,7 @@ void ReadOutput(CStackFrame* frame,T*& value,rtti::IType*& type,Lane lane,size_t
     }
     if(cetFloat4Slot)*cetFloat4Slot=needsSlotProof&&rawAvailable&&consumed==1+2*sizeof(void*)&&
         rawType==type&&rawValue==value&&frame->data==value;
-    if(detail){
+    if constexpr(gcet::diagnostics::Enabled) if(detail){
         auto* rtti=CRTTISystem::Get();
         auto* expected=rtti?rtti->GetType(expectedName):nullptr;
         // Never invoke virtual methods on an unrecognized RTTI address.
@@ -471,6 +471,7 @@ bool ExactBoardHandle(rtti::IType* type,CClass* board){
         static_cast<CRTTIHandleType*>(type)->GetInnerType()==board&&
         FitsTypedStorage<sizeof(Receiver),alignof(Receiver)>(type);
 }
+#if GCET_NATIVE_DIAGNOSTICS
 // Failure-only diagnostic. Compare the same live descriptors at startup and
 // on an explicit console request. No getter invocation, registration retry,
 // retained handle, background work or change to the admission predicate.
@@ -534,6 +535,7 @@ void BoardRegistryProbe(IScriptable*,CStackFrame* frame,int32_t* out,int64_t){
     *out=resolved.type?1:0;
     Record(Lane::BoardProbe,Code::Complete);
 }
+#endif
 struct Arg {
     const char* type;const char* name;bool out=false;
     CName registeredName{};
@@ -545,10 +547,10 @@ void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> ar
     auto* rtti=CRTTISystem::Get();
     auto missing=[&](const char* type,const char* param){
         char line[320];
-        std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG registration lane=%s function=%s missing_type=%s parameter=%s registry=%u",
+        std::snprintf(line,sizeof(line),"G-NativeRuntime registration lane=%s function=%s missing_type=%s parameter=%s registry=%u",
             gcet::diagnostics::LaneNames[static_cast<size_t>(lane)],name,type,param,static_cast<unsigned>(rtti!=nullptr));
         gcet::diagnostics::counters.Detail(line);
-        Record(lane,Code::RegisterTypeMissing);
+        gcet::diagnostics::Registration(lane,Code::RegisterTypeMissing);
     };
     if(!rtti||!rtti->GetType("Int32")){missing("Int32","return");return;}
     // Observe all missing argument types at registration, without registering
@@ -568,11 +570,11 @@ void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> ar
     if(!allTypes)return;
     // CET's own 264-byte marshalling buffer fits at most 15 ordinary
     // 17-byte parameters and the ParamEnd opcode.
-    if(args.size()>15){Record(lane,Code::RegisterParamFailed);return;}
+    if(args.size()>15){gcet::diagnostics::Registration(lane,Code::RegisterParamFailed);return;}
     auto* fn=CGlobalFunction::Create(name,name,handler);
-    if(!fn){Record(lane,Code::RegisterCreateFailed);return;}
+    if(!fn){gcet::diagnostics::Registration(lane,Code::RegisterCreateFailed);return;}
     fn->flags={.isNative=true,.isStatic=true};
-    if(!fn->SetReturnType("Int32")){Record(lane,Code::RegisterReturnFailed);return;}
+    if(!fn->SetReturnType("Int32")){gcet::diagnostics::Registration(lane,Code::RegisterReturnFailed);return;}
     for(const auto& a:args){
         if(a.boardDescriptor){
             // The pinned SDK AddParam resolves a name, calls this exact
@@ -582,14 +584,14 @@ void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> ar
             CProperty::Flags flags{};
             auto* param=CProperty::Create(a.boardDescriptor,a.name,nullptr,
                 fn->unkAC,nullptr,flags);
-            if(!param){Record(lane,Code::RegisterParamFailed);return;}
+            if(!param){gcet::diagnostics::Registration(lane,Code::RegisterParamFailed);return;}
             fn->params.PushBack(param);
         }else if(!fn->AddParam(a.TypeName(),a.name,a.out)){
-            Record(lane,Code::RegisterParamFailed);return;
+            gcet::diagnostics::Registration(lane,Code::RegisterParamFailed);return;
         }
     }
     rtti->RegisterFunction(fn);
-    Record(lane,Code::Registered);
+    gcet::diagnostics::Registration(lane,Code::Registered);
 }
 }
 void ResetProducerReads() noexcept {g_generation.fetch_add(1,std::memory_order_acq_rel);}
@@ -605,10 +607,11 @@ void RegisterProducerReads(){
     Register(Lane::PositionEuler,"GCETReadPlayerPositionEulerV1",ReadPose<true,true>,{
         {"handle:entEntity","player"},{"Vector4","position",true},
         {"EulerAngles","angles",true}});
-    // The post-register callback precedes script signature binding in
-    // CP2077 2.31. Keep the read-only probe mapped by CET, but defer both
-    // Blackboard functions until the existing Running-entry lifecycle.
+    // Blackboard functions remain deferred until Running entry, after
+    // script signature binding. Only diagnostic builds expose the probe.
+#if GCET_NATIVE_DIAGNOSTICS
     Register(Lane::BoardProbe,"GCETBlackboardRegistryProbeV1",BoardRegistryProbe,{});
+#endif
 }
 void RegisterBlackboardReads(){
     // RED4ext's Running OnEnter is one-shot on return true. Explicitly
@@ -618,16 +621,16 @@ void RegisterBlackboardReads(){
     attempted=true;
     auto* registry=CRTTISystem::Get();
     if(!registry){
-        Record(Lane::Board4Int,Code::RegisterTypeMissing);
-        Record(Lane::Board3IntBool,Code::RegisterTypeMissing);
+        gcet::diagnostics::Registration(Lane::Board4Int,Code::RegisterTypeMissing);
+        gcet::diagnostics::Registration(Lane::Board3IntBool,Code::RegisterTypeMissing);
         return;
     }
     if(registry->GetFunction("GCETReadBlackboard4IntV1")||
        registry->GetFunction("GCETReadBlackboard3IntBoolV1")){
         gcet::diagnostics::counters.Detail(
-            "G-NativeRuntime DIAG Blackboard registration refused: existing global name");
-        Record(Lane::Board4Int,Code::RegisterCreateFailed);
-        Record(Lane::Board3IntBool,Code::RegisterCreateFailed);
+            "G-NativeRuntime Blackboard registration refused: existing global name");
+        gcet::diagnostics::Registration(Lane::Board4Int,Code::RegisterCreateFailed);
+        gcet::diagnostics::Registration(Lane::Board3IntBool,Code::RegisterCreateFailed);
         return;
     }
     const auto boardHandle=ResolveBoardHandle<CName>(registry,ExactBoardHandle);
@@ -635,12 +638,15 @@ void RegisterBlackboardReads(){
     // publish a late function from an unregistered descriptor.
     if(!boardHandle.type||boardHandle.directDescriptor){
         gcet::diagnostics::counters.Detail(
-            "G-NativeRuntime DIAG Blackboard: no proven unique native strong handle for gameIBlackboard");
-        Record(Lane::Board4Int,Code::RegisterTypeMissing);
-        Record(Lane::Board3IntBool,Code::RegisterTypeMissing);
+            "G-NativeRuntime Blackboard: no proven unique native strong handle for gameIBlackboard");
+        gcet::diagnostics::Registration(Lane::Board4Int,Code::RegisterTypeMissing);
+        gcet::diagnostics::Registration(Lane::Board3IntBool,Code::RegisterTypeMissing);
+#if GCET_NATIVE_DIAGNOSTICS
         DescribeBoardRegistry("running_enter",false);
+#endif
         return;
     }
+#if GCET_NATIVE_DIAGNOSTICS
     {
         char line[192];
         std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG Blackboard phase=running_enter verified engine handle hash=%llx mode=%s",
@@ -649,6 +655,7 @@ void RegisterBlackboardReads(){
         gcet::diagnostics::counters.Detail(line);
     }
     DescribeBoardRegistry("running_enter",true);
+#endif
     // CET's initial bare-global mapping has already run. Its Game
     // accessor resolves the current RTTI global dynamically. Preserve
     // names/argument ABI; no mapper or sandbox mutation.
