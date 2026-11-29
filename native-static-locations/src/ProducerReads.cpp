@@ -85,19 +85,21 @@ Bindings* CurrentBindings(){
 // Do not claim this defensive scan is a speedup; measure before promotion.
 // CET swaps the *contents* of the existing descriptor for observers;
 // invoke that live descriptor via the original CET internal call path.
+bool MatchesSignature(CBaseFunction* f,CName name,bool isStatic,
+                      rtti::IType* result,rtti::IType* param) {
+    if(!result||!f||f->shortName!=name||!f->flags.isNative||f->flags.isStatic!=isStatic||
+       !f->returnType||f->returnType->type!=result||
+       f->params.Size()!=(param?1u:0u))return false;
+    if(param){
+        auto* p=f->params[0];
+        if(!p||p->type!=param||p->flags.isOut||p->flags.isOptional)return false;
+    }
+    return true;
+}
 CBaseFunction* Resolve(Slot& lease,CClass* cls,CName name,bool isStatic,
                       rtti::IType* result,rtti::IType* param=nullptr) {
     if(!cls||!result)return nullptr;
-    auto check=[&](CBaseFunction* f){
-        if(!f||f->shortName!=name||!f->flags.isNative||f->flags.isStatic!=isStatic||
-           !f->returnType||f->returnType->type!=result||
-           f->params.Size()!=(param?1u:0u))return false;
-        if(param){
-            auto* p=f->params[0];
-            if(!p||p->type!=param||p->flags.isOut||p->flags.isOptional)return false;
-        }
-        return true;
-    };
+    auto check=[&](CBaseFunction* f){return MatchesSignature(f,name,isStatic,result,param);};
     auto matches=[&](CBaseFunction* f){return f->shortName==name;};
     auto same=[](CBaseFunction* a,CBaseFunction* b){return a->fullName==b->fullName;};
     if(auto* cached=lease.Get(cls,isStatic,check,matches,same))return cached;
@@ -122,6 +124,37 @@ CBaseFunction* Resolve(Slot& lease,CClass* cls,CName name,bool isStatic,
     }
     if(!check(candidate)||!lease.Bind(cls,isStatic,owner,slot,candidate))return nullptr;
     return candidate;
+}
+
+// Generic same-receiver preflight only. The warm path validates all
+// existing leases in one traversal; a cold/mutated/unsupported lease
+// keeps the original independently resolving fallback. Never caches
+// gameplay state or suppresses any read/observer.
+struct MethodRequest {
+    Slot* slot;
+    CName name;
+    rtti::IType* result;
+    rtti::IType* param=nullptr;
+};
+template<size_t N>
+std::array<CBaseFunction*,N> ResolveSameReceiver(CClass* cls,bool isStatic,
+                                                const std::array<MethodRequest,N>& requests){
+    std::array<const Slot*,N> leases{};
+    std::array<CBaseFunction*,N> result{};
+    for(size_t i=0;i<N;++i)leases[i]=requests[i].slot;
+    if(Slot::GetGroup(leases,cls,isStatic,result,
+        [&](size_t i,CBaseFunction* f){
+            const auto& r=requests[i];
+            return MatchesSignature(f,r.name,isStatic,r.result,r.param);
+        },
+        [&](size_t i,CBaseFunction* f){return f->shortName==requests[i].name;},
+        [](CBaseFunction* a,CBaseFunction* b){return a->fullName==b->fullName;}))
+        return result;
+    for(size_t i=0;i<N;++i){
+        const auto& r=requests[i];
+        result[i]=Resolve(*r.slot,cls,r.name,isStatic,r.result,r.param);
+    }
+    return result;
 }
 
 // Actual CET 1.37.1 RTTIHelper::ExecuteFunction uses ParamOp 27,
@@ -324,8 +357,11 @@ void ReadPose(IScriptable* context,CStackFrame* frame,int32_t* out,int64_t) {
            !DisjointOut(pos,sizeof(*pos),yaw,sizeof(*yaw))||
            !DisjointOut(orientation,sizeof(*orientation),yaw,sizeof(*yaw))){Reject(lane,Code::OutputOverlap);return;}
     }
-    auto* posFn=Resolve(b->position,cls,"GetWorldPosition",false,b->vec);
-    auto* oriFn=Resolve(b->orientation,cls,"GetWorldOrientation",false,b->quat);
+    const auto poseMethods=ResolveSameReceiver(cls,false,std::array<MethodRequest,2>{
+        MethodRequest{&b->position,"GetWorldPosition",b->vec},
+        MethodRequest{&b->orientation,"GetWorldOrientation",b->quat}});
+    auto* posFn=poseMethods[0];
+    auto* oriFn=poseMethods[1];
     auto* yawFn=Resolve(b->euler,b->quaternionClass,"ToEulerAngles",true,b->angles,b->quat);
     // Capture the actual entry generation, not a reference to the mutable
     // thread-local lease. A nested producer call may reset/rebind that lease.
@@ -422,8 +458,14 @@ void ReadBoard(IScriptable* context,CStackFrame* frame,int32_t* out,int64_t) {
         if constexpr(LastBool)
             if(!DisjointOut(values[i],sizeof(int32_t),boolValue,sizeof(bool))){Reject(lane,Code::OutputOverlap);return;}
     }
-    auto* intFn=Resolve(b->readInt,cls,"GetInt",false,b->ints,b->intKey);
-    auto* boolFn=LastBool?Resolve(b->readBool,cls,"GetBool",false,b->bools,b->boolKey):nullptr;
+    CBaseFunction* intFn=nullptr;
+    CBaseFunction* boolFn=nullptr;
+    if constexpr(LastBool){
+        const auto methods=ResolveSameReceiver(cls,false,std::array<MethodRequest,2>{
+            MethodRequest{&b->readInt,"GetInt",b->ints,b->intKey},
+            MethodRequest{&b->readBool,"GetBool",b->bools,b->boolKey}});
+        intFn=methods[0];boolFn=methods[1];
+    }else intFn=Resolve(b->readInt,cls,"GetInt",false,b->ints,b->intKey);
     const auto generation=b->generation;
     auto* const registry=b->registry;
     auto current=[&]{
