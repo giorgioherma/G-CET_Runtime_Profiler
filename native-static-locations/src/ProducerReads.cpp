@@ -474,6 +474,7 @@ bool ExactBoardHandle(rtti::IType* type,CClass* board){
 struct Arg {
     const char* type;const char* name;bool out=false;
     CName registeredName{};
+    rtti::IType* boardDescriptor=nullptr;
     CName TypeName() const {return registeredName.IsNone()?CName(type):registeredName;}
 };
 template<class T>
@@ -490,7 +491,17 @@ void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> ar
     // Observe all missing argument types at registration, without registering
     // a function that the previous first-missing check would have refused.
     bool allTypes=true;
-    for(const auto& a:args)if(!rtti->GetType(a.TypeName())){missing(a.type,a.name);allTypes=false;}
+    for(const auto& a:args){
+        // Only the already-proven first Blackboard receiver may use a
+        // native descriptor directly; every other argument keeps the SDK
+        // name lookup. Revalidate the precise handle layout before use.
+        const bool valid=a.boardDescriptor
+            ? (lane==Lane::Board4Int||lane==Lane::Board3IntBool)&&
+                &a==args.begin()&&!a.out&&
+                ExactBoardHandle(a.boardDescriptor,rtti->GetClass("gameIBlackboard"))
+            : rtti->GetType(a.TypeName())!=nullptr;
+        if(!valid){missing(a.type,a.name);allTypes=false;}
+    }
     if(!allTypes)return;
     // CET's own 264-byte marshalling buffer fits at most 15 ordinary
     // 17-byte parameters and the ParamEnd opcode.
@@ -499,7 +510,21 @@ void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> ar
     if(!fn){Record(lane,Code::RegisterCreateFailed);return;}
     fn->flags={.isNative=true,.isStatic=true};
     if(!fn->SetReturnType("Int32")){Record(lane,Code::RegisterReturnFailed);return;}
-    for(const auto& a:args)if(!fn->AddParam(a.TypeName(),a.name,a.out)){Record(lane,Code::RegisterParamFailed);return;}
+    for(const auto& a:args){
+        if(a.boardDescriptor){
+            // The pinned SDK AddParam resolves a name, calls this exact
+            // property factory with these flags/offset, then appends it.
+            // Reuse that construction for the engine-owned handle pointer;
+            // never register a synthetic RTTI type or mutate an engine method.
+            CProperty::Flags flags{};
+            auto* param=CProperty::Create(a.boardDescriptor,a.name,nullptr,
+                fn->unkAC,nullptr,flags);
+            if(!param){Record(lane,Code::RegisterParamFailed);return;}
+            fn->params.PushBack(param);
+        }else if(!fn->AddParam(a.TypeName(),a.name,a.out)){
+            Record(lane,Code::RegisterParamFailed);return;
+        }
+    }
     rtti->RegisterFunction(fn);
     Record(lane,Code::Registered);
 }
@@ -517,26 +542,29 @@ void RegisterProducerReads(){
     Register(Lane::PositionEuler,"GCETReadPlayerPositionEulerV1",ReadPose<true,true>,{
         {"handle:entEntity","player"},{"Vector4","position",true},
         {"EulerAngles","angles",true}});
-    const auto boardHandle=RegisteredBoardHandleName<CName>(CRTTISystem::Get(),ExactBoardHandle);
-    if(boardHandle.IsNone()){
+    const auto boardHandle=ResolveBoardHandle<CName>(CRTTISystem::Get(),ExactBoardHandle);
+    if(!boardHandle.type){
         gcet::diagnostics::counters.Detail(
-            "G-NativeRuntime DIAG Blackboard: no unique registered strong handle for gameIBlackboard");
+            "G-NativeRuntime DIAG Blackboard: no proven unique native strong handle for gameIBlackboard");
         Record(Lane::Board4Int,Code::RegisterTypeMissing);
         Record(Lane::Board3IntBool,Code::RegisterTypeMissing);
         return;
     }
     {
         char line[192];
-        std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG Blackboard verified registered handle hash=%llx",
-            static_cast<unsigned long long>(boardHandle.hash));
+        std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG Blackboard verified engine handle hash=%llx mode=%s",
+            static_cast<unsigned long long>(boardHandle.type->GetName().hash),
+            boardHandle.directDescriptor?"native_descriptor":"registered_name");
         gcet::diagnostics::counters.Detail(line);
     }
     Register(Lane::Board4Int,"GCETReadBlackboard4IntV1",ReadBoard<false>,{
-        {"handle:gameIBlackboard","board",false,boardHandle},
+        {"handle:gameIBlackboard","board",false,boardHandle.name,
+            boardHandle.directDescriptor?boardHandle.type:nullptr},
         {IntKey::NAME,"key1"},{IntKey::NAME,"key2"},{IntKey::NAME,"key3"},{IntKey::NAME,"key4"},
         {"Int32","value1",true},{"Int32","value2",true},{"Int32","value3",true},{"Int32","value4",true}});
     Register(Lane::Board3IntBool,"GCETReadBlackboard3IntBoolV1",ReadBoard<true>,{
-        {"handle:gameIBlackboard","board",false,boardHandle},
+        {"handle:gameIBlackboard","board",false,boardHandle.name,
+            boardHandle.directDescriptor?boardHandle.type:nullptr},
         {IntKey::NAME,"key1"},{IntKey::NAME,"key2"},{IntKey::NAME,"key3"},{BoolKey::NAME,"key4"},
         {"Int32","value1",true},{"Int32","value2",true},{"Int32","value3",true},{"Bool","value4",true}});
 }

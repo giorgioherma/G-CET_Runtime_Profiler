@@ -118,7 +118,10 @@ struct BoardType {
     Name GetComputedName()const{return computed;}
 };
 struct Property {BoardType* type;};
-struct Function {Name shortName;Property* returnType;};
+struct Function {
+    Name shortName;Property* returnType;
+    struct {bool isNative=true;bool isStatic=false;} flags;
+};
 struct Functions {
     std::vector<Function*> values;
     uint32_t Size()const{return static_cast<uint32_t>(values.size());}
@@ -126,11 +129,12 @@ struct Functions {
 };
 struct BoardClass {Functions funcs;BoardClass* parent=nullptr;};
 struct Registry {
-    BoardClass board,system;
+    BoardClass board,system,concrete;
     std::vector<std::pair<Name,BoardType*>> types;
     BoardClass* GetClass(Name n){
         if(n==Name("gameIBlackboard"))return &board;
         if(n==Name("gameIBlackboardSystem"))return &system;
+        if(n==Name("gameBlackboardSystem"))return &concrete;
         return nullptr;
     }
     BoardType* GetType(Name n){
@@ -147,21 +151,47 @@ static void CheckRegisteredBoardHandle(){
     Property pActual{&actual},pWrong{&wrong},pSecond{&second};
     Function getter{"Get",&pActual},wrongGetter{"Get",&pWrong},other{"Other",&pSecond},
              secondGetter{"GetLocalInstanced",&pSecond};
-    r.system.funcs.values={&getter,&wrongGetter,&other};
-    auto find=[&]{return RegisteredBoardHandleName<Name>(&r,
+    r.concrete.parent=&r.system;
+    // Regression: abstract interface has no methods. Both real getters
+    // are declared on the concrete class.
+    r.concrete.funcs.values={&getter,&wrongGetter,&other};
+    auto find=[&]{return ResolveBoardHandle<Name>(&r,
         [&](BoardType* type,BoardClass* cls){return type&&type->exact&&cls==&r.board;});};
     r.types={{canonical.name,&canonical}};
-    Require(find()==canonical.name,"existing exact canonical strong handle");
+    auto resolved=find();
+    Require(resolved.name==canonical.name&&resolved.type==&canonical&&!resolved.directDescriptor,
+            "existing exact canonical strong handle");
     r.types={{canonical.name,&wrong},{actual.computed,&actual},{second.name,&second}};
-    Require(find()==actual.computed,"registered getter alias instead of invalid canonical type");
-    r.system.funcs.values.push_back(&secondGetter);
-    Require(find().IsNone(),"ambiguous registered strong handles");
-    r.system.funcs.values.pop_back();
+    resolved=find();
+    Require(resolved.name==actual.computed&&resolved.type==&actual&&!resolved.directDescriptor,
+            "concrete getter alias instead of invalid canonical type");
+    r.concrete.funcs.values.push_back(&secondGetter);
+    Require(!find().type,"ambiguous registered strong handles");
+    r.concrete.funcs.values.pop_back();
     r.types={{canonical.name,&wrong},{actual.computed,&wrong}};
-    Require(find().IsNone(),"getter type does not resolve to identical registered descriptor");
+    Require(!find().type,"single getter type does not resolve to identical registered descriptor");
     r.types.clear();
-    Require(find().IsNone(),"missing handle must not be fabricated");
-    std::cout<<"Blackboard handle: canonical, getter alias, foreign, ambiguous and missing registration PASS\n";
+    Require(!find().type,"missing handle must not be fabricated from one getter");
+    Function localGetter{"GetLocalInstanced",&pActual};
+    r.concrete.funcs.values.push_back(&localGetter);
+    resolved=find();
+    Require(resolved.type==&actual&&resolved.name.IsNone()&&resolved.directDescriptor,
+            "both native getters expose the identical engine-owned handle without a registered name");
+    localGetter.flags.isNative=false;
+    Require(!find().type,"script-only getter cannot prove unregistered native descriptor");
+    localGetter.flags.isNative=true;
+    localGetter.flags.isStatic=true;
+    Require(!find().type,"static getter cannot prove instance signature");
+    localGetter.flags.isStatic=false;
+    r.types={{actual.name,&wrong}};
+    Require(!find().type,"conflicting native descriptor name");
+    r.types.clear();
+    r.concrete.parent=nullptr;
+    Require(!find().type,"unrelated concrete class must not provide handle");
+    r.concrete.parent=&r.system;
+    r.concrete.funcs.values={&wrongGetter,&other};
+    Require(!find().type,"unrelated return descriptor rejected");
+    std::cout<<"Blackboard handle: canonical, concrete getter alias, native descriptor, foreign, ambiguous and missing registration PASS\n";
 }
 int main(){
     CheckTypedResult();

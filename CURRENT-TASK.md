@@ -4,3 +4,5 @@ See [GCO CURRENT-TASK](https://github.com/giorgioherma/Gs-Cyberpunk2077_Optimiza
 
 ## Current owner direction — targeted native compatibility repair
 Owner authorized correction of confirmed CET output-slot alignment and Blackboard RTTI registration defects. Preserve existing producer, callbacks, fallback, read order, freshness, demand and Scheduler. No new mod adoption, observer/dormancy expansion or production promotion. Use verified CET 1.37.1 source and SDK; exact fixed-layout output byte publication only, never fabricate RTTI. Native CI and DLL-only loaded game verification required before further consolidation.
+
+SharedPose loaded-game execution now verified on #109 (14,769/14,769); do not modify it for Blackboard. Current work restricted to Blackboard descriptor resolution/registration and validation. Preserve disabled mutable receiver/key batches.
