@@ -2,9 +2,11 @@
 #include <RED4ext/Scripting/Functions.hpp>
 #include "DemandFrameCache.hpp"
 namespace gcet::producer {
-// Registers two ordinary synchronous native producers in the existing
-// RED4ext service. No RunningUpdate hook, retained receiver or polling.
+// Register pose producers at post-register; Blackboard needs completed
+// script signatures and is registered once at the existing Running entry.
+// No RunningUpdate hook, retained receiver or polling.
 void RegisterProducerReads();
+void RegisterBlackboardReads();
 void ResetProducerReads() noexcept;
 // The existing native location/position owner supplies a short-lived stamp.
 // Only the explicitly shared framework pose ABI requests it.

@@ -605,23 +605,53 @@ void RegisterProducerReads(){
     Register(Lane::PositionEuler,"GCETReadPlayerPositionEulerV1",ReadPose<true,true>,{
         {"handle:entEntity","player"},{"Vector4","position",true},
         {"EulerAngles","angles",true}});
-    const auto boardHandle=ResolveBoardHandle<CName>(CRTTISystem::Get(),ExactBoardHandle);
-    if(!boardHandle.type){
+    // The post-register callback precedes script signature binding in
+    // CP2077 2.31. Keep the read-only probe mapped by CET, but defer both
+    // Blackboard functions until the existing Running-entry lifecycle.
+    Register(Lane::BoardProbe,"GCETBlackboardRegistryProbeV1",BoardRegistryProbe,{});
+}
+void RegisterBlackboardReads(){
+    // RED4ext's Running OnEnter is one-shot on return true. Explicitly
+    // guard repeated invocation too; no retry in RunningUpdate or Lua.
+    static bool attempted=false;
+    if(attempted)return;
+    attempted=true;
+    auto* registry=CRTTISystem::Get();
+    if(!registry){
+        Record(Lane::Board4Int,Code::RegisterTypeMissing);
+        Record(Lane::Board3IntBool,Code::RegisterTypeMissing);
+        return;
+    }
+    if(registry->GetFunction("GCETReadBlackboard4IntV1")||
+       registry->GetFunction("GCETReadBlackboard3IntBoolV1")){
+        gcet::diagnostics::counters.Detail(
+            "G-NativeRuntime DIAG Blackboard registration refused: existing global name");
+        Record(Lane::Board4Int,Code::RegisterCreateFailed);
+        Record(Lane::Board3IntBool,Code::RegisterCreateFailed);
+        return;
+    }
+    const auto boardHandle=ResolveBoardHandle<CName>(registry,ExactBoardHandle);
+    // Use the actual canonical registered type proven by #111. Do not
+    // publish a late function from an unregistered descriptor.
+    if(!boardHandle.type||boardHandle.directDescriptor){
         gcet::diagnostics::counters.Detail(
             "G-NativeRuntime DIAG Blackboard: no proven unique native strong handle for gameIBlackboard");
         Record(Lane::Board4Int,Code::RegisterTypeMissing);
         Record(Lane::Board3IntBool,Code::RegisterTypeMissing);
-        DescribeBoardRegistry("post_register",false);
-        Register(Lane::BoardProbe,"GCETBlackboardRegistryProbeV1",BoardRegistryProbe,{});
+        DescribeBoardRegistry("running_enter",false);
         return;
     }
     {
         char line[192];
-        std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG Blackboard verified engine handle hash=%llx mode=%s",
+        std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG Blackboard phase=running_enter verified engine handle hash=%llx mode=%s",
             static_cast<unsigned long long>(boardHandle.type->GetName().hash),
             boardHandle.directDescriptor?"native_descriptor":"registered_name");
         gcet::diagnostics::counters.Detail(line);
     }
+    DescribeBoardRegistry("running_enter",true);
+    // CET's initial bare-global mapping has already run. Its Game
+    // accessor resolves the current RTTI global dynamically. Preserve
+    // names/argument ABI; no mapper or sandbox mutation.
     Register(Lane::Board4Int,"GCETReadBlackboard4IntV1",ReadBoard<false>,{
         {"handle:gameIBlackboard","board",false,boardHandle.name,
             boardHandle.directDescriptor?boardHandle.type:nullptr},

@@ -134,6 +134,7 @@ namespace {
     }
     bool RunningEnter(RED4ext::CGameApplication*){
         gcet::producer::ResetProducerReads();
+        gcet::producer::RegisterBlackboardReads();
         g_onDemandPosition.Reset();g_positionLastReadValid=false;
         // Player snapshot is independent of location manifest readiness.
         g_playerSnapshot.Enter();

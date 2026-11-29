@@ -152,6 +152,19 @@ static void CheckRegisteredBoardHandle(){
     Function getter{"Get",&pActual},wrongGetter{"Get",&pWrong},other{"Other",&pSecond},
              secondGetter{"GetLocalInstanced",&pSecond};
     r.concrete.parent=&r.system;
+    // Regression from loaded #111: native class/method stubs exist
+    // during post-register but signatures and canonical handle do not.
+    Function startupGet{"Get",nullptr},startupLocal{"GetLocalInstanced",nullptr};
+    r.concrete.funcs.values={&startupGet,&startupLocal};
+    auto resolve=[&]{return ResolveBoardHandle<Name>(&r,
+        [&](BoardType* type,BoardClass* cls){return type&&type->exact&&cls==&r.board;});};
+    Require(!resolve().type,"incomplete post-register signature admitted");
+    // Script loading completes the same registry before late registration.
+    startupGet.returnType=&pActual;startupLocal.returnType=&pActual;
+    r.types={{canonical.name,&canonical}};
+    Require(resolve().type==&canonical&&!resolve().directDescriptor,
+            "completed registry canonical handle unavailable");
+    r.types.clear();
     // Regression: abstract interface has no methods. Both real getters
     // are declared on the concrete class.
     r.concrete.funcs.values={&getter,&wrongGetter,&other};
