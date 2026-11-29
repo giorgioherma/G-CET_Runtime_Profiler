@@ -339,8 +339,7 @@ internal static class GenericReadCoordinatorSource
 
         // No local shadow of CET's Game facade: preserve original caller values.
         var lex=NativeReadReuseSource.MaskNonCode(source);
-        if(Regex.IsMatch(lex,
-            @"\blocal\s+Game\b|\bGame\s*=(?!=)|\bfunction\s*\w+\s*\([^)]*\bGame\b[^)]*\)"))
+        if(NativeReadReuseSource.HasShadowedGame(lex))
         {reason="Game facade is shadowed; native getter ownership uncertain.";return false;}
 
         var calls=GameGetter.Matches(lex).Cast<Match>()

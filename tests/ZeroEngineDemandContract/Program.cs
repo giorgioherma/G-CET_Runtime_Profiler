@@ -454,6 +454,50 @@ return {first, second}
     Check(ZeroEngineDemandSource.TryComposeExactPosePairs(closurePairSource,true,out var closurePairOutput,out var closurePairCount)&&closurePairCount==1&&
         closurePairOutput.Contains("local where = p:GetWorldPosition()"),
         "closure capture refuses only affected pair");
+    // Source-derived shape: scheduling an unrelated closure before an
+    // exact pair does not change the local receiver or getter ordering.
+    var unrelatedClosure=exactPairsSource.Replace("unchanged(p)",
+        "register(function() if condition() then notify() end end)");
+    Check(ZeroEngineDemandSource.TryComposeExactPosePairs(unrelatedClosure,true,out var closureSafe,out var closureSafeCount)&&
+        closureSafeCount==2&&closureSafe.Contains("register(function() if condition() then notify() end end)"),
+        "balanced noncapturing closure retains original callback and admits ordered pair");
+    Check(!ZeroEngineDemandSource.TryComposeExactPosePairs(closureSafe,true,out var closureRepeat,out _)&&closureRepeat==closureSafe,
+        "noncapturing closure pair repeat");
+    Check(ZeroEngineDemandSource.TryComposeExactPosePairs(closureSafe,false,out var closureStock,out _)&&closureStock==unrelatedClosure,
+        "noncapturing closure pair downgrade");
+    var readCapture=exactPairsSource.Replace("unchanged(p)","register(function() notify(p) end)");
+    Check(ZeroEngineDemandSource.TryComposeExactPosePairs(readCapture,true,out var readCaptureOutput,out var readCaptureCount)&&
+        readCaptureCount==1&&readCaptureOutput.Contains("local where = p:GetWorldPosition()"),
+        "even a read-only captured receiver is conservatively retained");
+    var nestedCapture=exactPairsSource.Replace("unchanged(p)","register(function() register(function() notify(p) end) end)");
+    Check(ZeroEngineDemandSource.TryComposeExactPosePairs(nestedCapture,true,out _,out var nestedCaptureCount)&&nestedCaptureCount==1,
+        "nested captured receiver is retained");
+    var listShadow=exactPairsSource.Replace("    if condition() then\n        unchanged(p)\n    end","    local other, p = pair()");
+    Check(ZeroEngineDemandSource.TryComposeExactPosePairs(listShadow,true,out var listShadowOutput,out var listShadowCount)&&
+        listShadowCount==1&&listShadowOutput.Contains("local where = p:GetWorldPosition()"),
+        "multi-local receiver shadow retained");
+    foreach(var shadow in new[]{
+        "local other, Game = pair()\n",
+        "for other, Game in pairs(table) do consume(Game) end\n",
+        "register(function(Game) consume(Game) end)\n",
+        "function foreign:read(Game) consume(Game) end\n",
+        "Game, other = pair()\n",
+        "Game.GetPlayer = foreign\n",
+        "local function Game() return foreign() end\n",
+        "function Game() return foreign() end\n",
+        "function Game.GetPlayer() return foreign() end\n",
+        "Game[\"GetPlayer\"] = foreign\n"
+    }){
+        var shadowed=shadow+exactPairsSource;
+        Check(!ZeroEngineDemandSource.TryComposeExactPosePairs(shadowed,true,out _,out _),
+            "shadowed/mutated facade cannot authorize exact pair: "+shadow);
+        Check(NativeReadReuseSource.FindOperations(shadowed).Length==0,
+            "shared providers use the same facade proof: "+shadow);
+        Check(!NativePlayerVectorStage.TryTransform(shadow+"return Game.GetPlayer():GetWorldPosition()\n",out _,out _),
+            "native vector uses the same facade proof: "+shadow);
+    }
+    Check(ZeroEngineDemandSource.TryComposeExactPosePairs("-- local other, Game = fake\n"+exactPairsSource,true,out _,out var commentPairs)&&commentPairs==2,
+        "commented facade binding is not executable");
     Check(ZeroEngineDemandSource.TryComposeExactPosePairs(exactPairsSource.Replace("\n","\r\n"),true,out var exactPairsCrlf,out var exactPairsCrlfCount)&&
         exactPairsCrlfCount==2&&!ZeroEngineDemandSource.TryComposeExactPosePairs(exactPairsCrlf,true,out _,out _),
         "exact pair CRLF source convergence");

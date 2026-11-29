@@ -17,9 +17,17 @@ internal static class NativeReadReuseSource
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
     // A local Game binding shadows the global CET Game facade. Refuse the
     // entire file, rather than guessing the lifetime of that binding.
+    // Shared lexical admission for native/provider source passes. A binding
+    // list, loop variable, anonymous/method parameter or facade mutation
+    // is just as ambiguous as a simple "local Game". Input is code-masked.
     private static readonly Regex ShadowGame = new(
-        @"\blocal\s+Game\b|\bGame\s*=(?!=)|\bfunction\s*\w+\s*\([^)]*\bGame\b[^)]*\)",
+        @"\b(?:local|for)\s+(?:[A-Za-z_]\w*\s*,\s*)*Game\b|"+
+        @"\bGame\s*(?:,\s*[A-Za-z_]\w*)*\s*=(?!=)|"+
+        @"\bGame\s*(?:\.\s*Get[A-Za-z_]\w*|\[[^\]]*\])\s*(?:,\s*[A-Za-z_]\w*)*\s*=(?!=)|"+
+        @"\bfunction\s+Game\s*(?:\(|[.:]\s*Get[A-Za-z_]\w*)|"+
+        @"\bfunction\s*(?:[A-Za-z_]\w*(?:\s*[.:]\s*[A-Za-z_]\w*)*)?\s*\([^)]*\bGame\b[^)]*\)",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    internal static bool HasShadowedGame(string maskedCode)=>ShadowGame.IsMatch(maskedCode);
     private static readonly IReadOnlyDictionary<string,SharedProviderAuthorization> ByGetter =
         SharedProviderCatalog.Authorized.ToDictionary(x=>x.Getter, StringComparer.Ordinal);
     internal sealed record Operation(string Provider,string Getter,int Occurrences,string HelperName,bool ExistingHelper=false);
@@ -101,7 +109,7 @@ internal static class NativeReadReuseSource
     internal static Operation[] FindOperations(string text)
     {
         var code=MaskNonCode(text);
-        if(ShadowGame.IsMatch(code))return [];
+        if(HasShadowedGame(code))return [];
         code=ExcludeGeneratedFallbacks(text,code,out var existing);
         return DirectGetter.Matches(code).Cast<Match>()
             .Where(m=>ByGetter.ContainsKey(m.Groups["getter"].Value))

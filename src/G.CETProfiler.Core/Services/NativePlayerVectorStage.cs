@@ -20,9 +20,6 @@ internal static class NativePlayerVectorStage
     private static readonly Regex Expression=new(
         @"(?<![A-Za-z0-9_\.:])Game\s*\.\s*GetPlayer\s*\(\s*\)\s*:\s*GetWorldPosition\s*\(\s*\)",
         RegexOptions.CultureInvariant|RegexOptions.Compiled);
-    private static readonly Regex ShadowGame=new(
-        @"\blocal\s+Game\b|\bGame\s*=(?!=)|\bfunction\s*\w+\s*\([^)]*\bGame\b[^)]*\)",
-        RegexOptions.CultureInvariant|RegexOptions.Compiled);
 
     // Independent, per-callsite adoption, including partially optimized
     // files. A generated helper is excluded from its OWN source scan so the
@@ -32,7 +29,7 @@ internal static class NativePlayerVectorStage
         output=original;count=0;
         if(string.IsNullOrEmpty(original))return false;
         var masked=NativeReadReuseSource.MaskNonCode(original);
-        if(ShadowGame.IsMatch(masked))return false;
+        if(NativeReadReuseSource.HasShadowedGame(masked))return false;
         var already=original.Contains(Marker,StringComparison.Ordinal);
         if(already)
         {
@@ -134,7 +131,7 @@ end
         var liveHeader=LiveHeader(nl);
         if(original.Split(liveHeader,StringSplitOptions.None).Length!=2)return false;
         var code=NativeReadReuseSource.MaskNonCode(original);
-        if(ShadowGame.IsMatch(code)||Regex.IsMatch(code,
+        if(NativeReadReuseSource.HasShadowedGame(code)||Regex.IsMatch(code,
             @"\blocal\s+(?:ImGui|string)\b|\b(?:ImGui|string)(?:\s*\.\s*(?:Text|Checkbox|format))?\s*=(?!=)|\bfunction\s+[^(\r\n]*\([^)\r\n]*\b(?:ImGui|string)\b[^)\r\n]*\)"))
             return false;
         var header=FrameDisplayHeader.Replace("\r\n","\n",StringComparison.Ordinal).Replace("\n",nl,StringComparison.Ordinal)+nl+nl;

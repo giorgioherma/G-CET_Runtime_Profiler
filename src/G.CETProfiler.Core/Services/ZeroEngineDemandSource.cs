@@ -323,9 +323,10 @@ end
     private static readonly Regex EulerGeneratedPair=new(
         @"(?m)^(?<indent>[ \t]*)local[ \t]+(?<p>[A-Za-z_]\w*),[ \t]*(?<e>[A-Za-z_]\w*)[ \t]*=[ \t]*"+ExactEulerHelperName+@"\((?<r>[A-Za-z_]\w*),[ \t]*(?<yaw>true|false)\)[ \t]*(?=\r?$)",
         RegexOptions.CultureInvariant);
-    // The local binding must still exist at the second read and cannot
-    // have been captured by any intervening closure. Balanced intervening
-    // blocks are allowed, but never movement of either getter past them.
+    // The local binding must still exist at both reads. A complete
+    // intervening closure which never names this binding cannot capture it.
+    // Permit that scope without moving either engine getter; reject any
+    // capture, shadow, reassignment, cross-function or unbalanced scope.
     private static bool StableLocalPlayer(string code,int at,string name,bool sharedGetter,bool coordinatorGetter)
     {
         var id=Regex.Escape(name);
@@ -336,25 +337,37 @@ end
         if(origin.Count==0)return false;
         var last=origin[^1];
         var between=code[(last.Index+last.Length)..at];
-        if(Regex.IsMatch(between,@"\b(?:function|goto)\b|::|(?<![\w.])"+id+
-            @"\s*(?:,\s*[A-Za-z_]\w*)*\s*=(?!=)|\blocal\s+"+id+@"\b"))return false;
-        var stack=new Stack<string>();
+        if(Regex.IsMatch(between,@"\bgoto\b|::|(?<![\w.])"+id+
+            @"\s*(?:,\s*[A-Za-z_]\w*)*\s*=(?!=)|\b(?:local|for)\s+(?:[A-Za-z_]\w*\s*,\s*)*"+id+@"\b"))return false;
+        var stack=new Stack<(string Kind,int Start)>();
         bool awaitingDo=false;
-        foreach(Match token in Regex.Matches(between,@"\b(?:if|for|while|repeat|do|until|end|else|elseif)\b"))
+        foreach(Match token in Regex.Matches(between,@"\b(?:function|if|for|while|repeat|do|until|end|else|elseif)\b"))
         {
             switch(token.Value)
             {
-                case "if":stack.Push("if");break;
+                case "function":
+                    // An unclosed function would put the target in a
+                    // different closure. Even a read-only capture is left
+                    // stock; this is a deliberately narrow local proof.
+                    if(awaitingDo)return false;
+                    stack.Push(("function",token.Index));break;
+                case "if":stack.Push(("if",token.Index));break;
                 case "for":case "while":
                     if(awaitingDo)return false;
-                    stack.Push("loop");awaitingDo=true;break;
+                    stack.Push(("loop",token.Index));awaitingDo=true;break;
                 case "do":
-                    if(awaitingDo)awaitingDo=false;else stack.Push("do");
+                    if(awaitingDo)awaitingDo=false;else stack.Push(("do",token.Index));
                     break;
-                case "repeat":stack.Push("repeat");break;
-                case "until":if(stack.Count==0||stack.Pop()!="repeat")return false;break;
-                case "end":if(stack.Count==0||stack.Pop()=="repeat"||awaitingDo)return false;break;
-                case "else":case "elseif":if(stack.Count==0||stack.Peek()!="if")return false;break;
+                case "repeat":stack.Push(("repeat",token.Index));break;
+                case "until":if(stack.Count==0||stack.Pop().Kind!="repeat")return false;break;
+                case "end":
+                    if(stack.Count==0||awaitingDo)return false;
+                    var block=stack.Pop();
+                    if(block.Kind=="repeat")return false;
+                    if(block.Kind=="function"&&Regex.IsMatch(
+                        between[block.Start..(token.Index+token.Length)],@"\b"+id+@"\b"))return false;
+                    break;
+                case "else":case "elseif":if(stack.Count==0||stack.Peek().Kind!="if")return false;break;
             }
         }
         return stack.Count==0&&!awaitingDo;
@@ -395,7 +408,7 @@ end
         var candidate=source;
         if(!RemoveKnownHeader(ref candidate,ExactEulerState,ExactEulerHelper,slot,out var hasHeader))
             return false;
-        var code=MaskLuaTrivia(candidate);
+        var code=NativeReadReuseSource.MaskNonCode(candidate);
         // Normalize only the exact known generated pair shape; retain any
         // unrecognized custom helper or collision untouched.
         var generated=EulerGeneratedPair.Matches(candidate).Cast<Match>().Where(m=>
@@ -409,13 +422,13 @@ end
                 ":GetWorldOrientation():ToEulerAngles()"+(G("yaw")=="true"?".yaw":""));
         }
         candidate=b.ToString();
-        code=MaskLuaTrivia(candidate);
+        code=NativeReadReuseSource.MaskNonCode(candidate);
         if(Regex.IsMatch(code,@"\b(?:__gcetReadExactPositionEuler|__gcetExactEulerNative|__gcetExactEulerResolved)\b"))
             return false;
         if(enabled)
         {
             // Local Game bindings or replacement of the facade are unknown.
-            if(Regex.IsMatch(code,@"\blocal\s+Game\b|\bGame\s*(?:\.\s*GetPlayer\s*)?=(?!=)|\bfunction[^\(\r\n]*\([^)]*\bGame\b[^)]*\)"))
+            if(NativeReadReuseSource.HasShadowedGame(code))
                 return false;
             // The canonical provider may have been inserted by a later generic
             // stage with different blank separators or indentation.
@@ -427,7 +440,7 @@ end
                 .Where(l=>l.Length!=0).ToArray();
             var sharedGetter=knownGetter is not null&&knownGetter.Length>0&&inline.Count==1&&
                 Lines(inline[0].Value).SequenceEqual(Lines(knownGetter),StringComparer.Ordinal)&&
-                Regex.IsMatch(MaskLuaTrivia(normalizedCandidate).Substring(inline[0].Index,inline[0].Length),
+                Regex.IsMatch(NativeReadReuseSource.MaskNonCode(normalizedCandidate).Substring(inline[0].Index,inline[0].Length),
                     @"\blocal\s+function\s+__gcetGetPlayer\s*\(")&&
                 Regex.Matches(code,@"\blocal\s+function\s+__gcetGetPlayer\s*\(").Count==1&&
                 !Regex.IsMatch(code,@"\b__gcetGetPlayer\s*=(?!=)|\bfunction[^\(\r\n]*\([^)]*\b__gcetGetPlayer\b[^)]*\)");
