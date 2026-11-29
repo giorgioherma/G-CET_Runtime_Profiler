@@ -408,7 +408,7 @@ end
         var candidate=source;
         if(!RemoveKnownHeader(ref candidate,ExactEulerState,ExactEulerHelper,slot,out var hasHeader))
             return false;
-        var code=NativeReadReuseSource.MaskNonCode(candidate);
+        var code=NativeSourceLexicalProof.MaskNonCode(candidate);
         // Normalize only the exact known generated pair shape; retain any
         // unrecognized custom helper or collision untouched.
         var generated=EulerGeneratedPair.Matches(candidate).Cast<Match>().Where(m=>
@@ -422,13 +422,13 @@ end
                 ":GetWorldOrientation():ToEulerAngles()"+(G("yaw")=="true"?".yaw":""));
         }
         candidate=b.ToString();
-        code=NativeReadReuseSource.MaskNonCode(candidate);
+        code=NativeSourceLexicalProof.MaskNonCode(candidate);
         if(Regex.IsMatch(code,@"\b(?:__gcetReadExactPositionEuler|__gcetExactEulerNative|__gcetExactEulerResolved)\b"))
             return false;
         if(enabled)
         {
             // Local Game bindings or replacement of the facade are unknown.
-            if(NativeReadReuseSource.HasShadowedGame(code))
+            if(NativeSourceLexicalProof.HasShadowedGame(code))
                 return false;
             // The canonical provider may have been inserted by a later generic
             // stage with different blank separators or indentation.
@@ -440,7 +440,7 @@ end
                 .Where(l=>l.Length!=0).ToArray();
             var sharedGetter=knownGetter is not null&&knownGetter.Length>0&&inline.Count==1&&
                 Lines(inline[0].Value).SequenceEqual(Lines(knownGetter),StringComparer.Ordinal)&&
-                Regex.IsMatch(NativeReadReuseSource.MaskNonCode(normalizedCandidate).Substring(inline[0].Index,inline[0].Length),
+                Regex.IsMatch(NativeSourceLexicalProof.MaskNonCode(normalizedCandidate).Substring(inline[0].Index,inline[0].Length),
                     @"\blocal\s+function\s+__gcetGetPlayer\s*\(")&&
                 Regex.Matches(code,@"\blocal\s+function\s+__gcetGetPlayer\s*\(").Count==1&&
                 !Regex.IsMatch(code,@"\b__gcetGetPlayer\s*=(?!=)|\bfunction[^\(\r\n]*\([^)]*\b__gcetGetPlayer\b[^)]*\)");

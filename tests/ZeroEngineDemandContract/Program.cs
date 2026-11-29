@@ -491,10 +491,8 @@ return {first, second}
         var shadowed=shadow+exactPairsSource;
         Check(!ZeroEngineDemandSource.TryComposeExactPosePairs(shadowed,true,out _,out _),
             "shadowed/mutated facade cannot authorize exact pair: "+shadow);
-        Check(NativeReadReuseSource.FindOperations(shadowed).Length==0,
-            "shared providers use the same facade proof: "+shadow);
-        Check(!NativePlayerVectorStage.TryTransform(shadow+"return Game.GetPlayer():GetWorldPosition()\n",out _,out _),
-            "native vector uses the same facade proof: "+shadow);
+        Check(NativeSourceLexicalProof.HasShadowedGame(NativeSourceLexicalProof.MaskNonCode(shadowed)),
+            "shared source-only facade proof: "+shadow);
     }
     Check(ZeroEngineDemandSource.TryComposeExactPosePairs("-- local other, Game = fake\n"+exactPairsSource,true,out _,out var commentPairs)&&commentPairs==2,
         "commented facade binding is not executable");

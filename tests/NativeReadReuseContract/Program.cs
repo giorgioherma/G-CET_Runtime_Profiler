@@ -1697,6 +1697,26 @@ try
     object?[] shadowVec=[
         "local Game={}\nreturn Game.GetPlayer():GetWorldPosition()",null,0];
     Check(!(bool)tryVector.Invoke(null,shadowVec)!,"Shadowed Game should be rejected");
+    // Cross-component contract runs against the real Core assembly rather
+    // than pulling the complete generator into the portable demand fixture.
+    foreach(var shadow in new[]{
+        "local other, Game = pair()\n",
+        "for other, Game in pairs(table) do consume(Game) end\n",
+        "register(function(Game) consume(Game) end)\n",
+        "function foreign:read(Game) consume(Game) end\n",
+        "Game, other = pair()\n",
+        "Game.GetPlayer = foreign\n",
+        "local function Game() return foreign() end\n",
+        "function Game() return foreign() end\n",
+        "function Game.GetPlayer() return foreign() end\n",
+        "Game[\"GetPlayer\"] = foreign\n"
+    }){
+        var source=shadow+"return Game.GetPlayer():GetWorldPosition()\n";
+        Check(((Array)find.Invoke(null,[source])!).Length==0,
+            "shared provider facade proof: "+shadow);
+        object?[] vectorShadow=[source,null,0];
+        Check(!(bool)tryVector.Invoke(null,vectorShadow)!,"native vector facade proof: "+shadow);
+    }
     // Source discovery includes RTTI-grounded future candidates, but they
     // are NOT automatically rewritten just because a return type is known.
     var rttiType=catalogType.GetMethod("RttiReturnType",

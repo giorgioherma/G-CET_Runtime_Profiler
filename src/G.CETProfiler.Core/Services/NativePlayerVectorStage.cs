@@ -29,7 +29,7 @@ internal static class NativePlayerVectorStage
         output=original;count=0;
         if(string.IsNullOrEmpty(original))return false;
         var masked=NativeReadReuseSource.MaskNonCode(original);
-        if(NativeReadReuseSource.HasShadowedGame(masked))return false;
+        if(NativeSourceLexicalProof.HasShadowedGame(masked))return false;
         var already=original.Contains(Marker,StringComparison.Ordinal);
         if(already)
         {
@@ -131,7 +131,7 @@ end
         var liveHeader=LiveHeader(nl);
         if(original.Split(liveHeader,StringSplitOptions.None).Length!=2)return false;
         var code=NativeReadReuseSource.MaskNonCode(original);
-        if(NativeReadReuseSource.HasShadowedGame(code)||Regex.IsMatch(code,
+        if(NativeSourceLexicalProof.HasShadowedGame(code)||Regex.IsMatch(code,
             @"\blocal\s+(?:ImGui|string)\b|\b(?:ImGui|string)(?:\s*\.\s*(?:Text|Checkbox|format))?\s*=(?!=)|\bfunction\s+[^(\r\n]*\([^)\r\n]*\b(?:ImGui|string)\b[^)\r\n]*\)"))
             return false;
         var header=FrameDisplayHeader.Replace("\r\n","\n",StringComparison.Ordinal).Replace("\n",nl,StringComparison.Ordinal)+nl+nl;
