@@ -471,6 +471,69 @@ bool ExactBoardHandle(rtti::IType* type,CClass* board){
         static_cast<CRTTIHandleType*>(type)->GetInnerType()==board&&
         FitsTypedStorage<sizeof(Receiver),alignof(Receiver)>(type);
 }
+// Failure-only diagnostic. Compare the same live descriptors at startup and
+// on an explicit console request. No getter invocation, registration retry,
+// retained handle, background work or change to the admission predicate.
+void DescribeBoardType(const char* phase,const char* source,rtti::IType* type,CClass* board){
+    const bool strong=type&&type->GetType()==rtti::ERTTIType::Handle;
+    auto* inner=strong?static_cast<CRTTIHandleType*>(type)->GetInnerType():nullptr;
+    char line[640];
+    std::snprintf(line,sizeof(line),
+        "G-NativeRuntime DIAG Blackboard phase=%s source=%s present=%u type=%p kind=%u strong=%u name_hash=%llx computed_hash=%llx inner=%p inner_hash=%llx board=%p inner_match=%u size=%zu alignment=%zu cpp_size=%zu cpp_alignment=%zu exact=%u",
+        phase,source,static_cast<unsigned>(type!=nullptr),static_cast<void*>(type),
+        type?static_cast<unsigned>(type->GetType()):0u,static_cast<unsigned>(strong),
+        type?static_cast<unsigned long long>(type->GetName().hash):0ull,
+        type?static_cast<unsigned long long>(type->GetComputedName().hash):0ull,
+        static_cast<void*>(inner),inner?static_cast<unsigned long long>(inner->GetName().hash):0ull,
+        static_cast<void*>(board),static_cast<unsigned>(board&&inner==board),
+        type?static_cast<size_t>(type->GetSize()):0u,type?static_cast<size_t>(type->GetAlignment()):0u,
+        sizeof(Receiver),alignof(Receiver),static_cast<unsigned>(ExactBoardHandle(type,board)));
+    gcet::diagnostics::counters.Detail(line);
+}
+void DescribeBoardRegistry(const char* phase,bool resolved){
+    auto* registry=CRTTISystem::Get();
+    auto* board=registry?registry->GetClass("gameIBlackboard"):nullptr;
+    auto* base=registry?registry->GetClass("gameIBlackboardSystem"):nullptr;
+    auto* concrete=registry?registry->GetClass("gameBlackboardSystem"):nullptr;
+    char line[384];
+    std::snprintf(line,sizeof(line),
+        "G-NativeRuntime DIAG Blackboard phase=%s registry=%p board=%p base=%p concrete=%p concrete_is_base=%u resolved=%u",
+        phase,static_cast<void*>(registry),static_cast<void*>(board),static_cast<void*>(base),
+        static_cast<void*>(concrete),static_cast<unsigned>(HasBase(concrete,base)),static_cast<unsigned>(resolved));
+    gcet::diagnostics::counters.Detail(line);
+    if(!registry)return;
+    DescribeBoardType(phase,"canonical",registry->GetType("handle:gameIBlackboard"),board);
+    unsigned emitted=0;
+    auto* system=concrete?concrete:base;
+    for(unsigned depth=0;system&&depth<32&&emitted<16;++depth,system=system->parent){
+        if(system->funcs.Size()>8192)break;
+        for(uint32_t i=0;i<system->funcs.Size()&&emitted<16;++i){
+            auto* fn=system->funcs[i];
+            if(!fn||(fn->shortName!=CName("Get")&&fn->shortName!=CName("GetLocalInstanced")))continue;
+            ++emitted;
+            const char* name=fn->shortName==CName("Get")?"Get":"GetLocalInstanced";
+            std::snprintf(line,sizeof(line),
+                "G-NativeRuntime DIAG Blackboard phase=%s getter=%s owner_hash=%llx native=%u static=%u params=%u return_present=%u",
+                phase,name,static_cast<unsigned long long>(system->GetName().hash),
+                static_cast<unsigned>(fn->flags.isNative),static_cast<unsigned>(fn->flags.isStatic),
+                static_cast<unsigned>(fn->params.Size()),
+                static_cast<unsigned>(fn->returnType&&fn->returnType->type));
+            gcet::diagnostics::counters.Detail(line);
+            DescribeBoardType(phase,name,fn->returnType?fn->returnType->type:nullptr,board);
+        }
+    }
+    std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG Blackboard phase=%s getter_descriptors=%u",phase,emitted);
+    gcet::diagnostics::counters.Detail(line);
+}
+void BoardRegistryProbe(IScriptable*,CStackFrame* frame,int32_t* out,int64_t){
+    frame->code++;
+    if(!out)return;
+    Record(Lane::BoardProbe,Code::Attempt);
+    const auto resolved=ResolveBoardHandle<CName>(CRTTISystem::Get(),ExactBoardHandle);
+    DescribeBoardRegistry("console",resolved.type!=nullptr);
+    *out=resolved.type?1:0;
+    Record(Lane::BoardProbe,Code::Complete);
+}
 struct Arg {
     const char* type;const char* name;bool out=false;
     CName registeredName{};
@@ -548,6 +611,8 @@ void RegisterProducerReads(){
             "G-NativeRuntime DIAG Blackboard: no proven unique native strong handle for gameIBlackboard");
         Record(Lane::Board4Int,Code::RegisterTypeMissing);
         Record(Lane::Board3IntBool,Code::RegisterTypeMissing);
+        DescribeBoardRegistry("post_register",false);
+        Register(Lane::BoardProbe,"GCETBlackboardRegistryProbeV1",BoardRegistryProbe,{});
         return;
     }
     {
