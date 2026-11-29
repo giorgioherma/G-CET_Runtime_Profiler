@@ -3,6 +3,7 @@
 #include "OrderedProducerRead.hpp"
 #include "MethodSlot.hpp"
 #include "TypedProducerResult.hpp"
+#include "RegisteredBoardHandle.hpp"
 #include <type_traits>
 #include <RED4ext/RED4ext.hpp>
 #include <RED4ext/RTTITypes.hpp>
@@ -207,30 +208,37 @@ bool CETCallShape(IScriptable* context,CBaseFunction* caller,const Bindings& b,L
     return true;
 }
 template<class T>
-void ReadOutput(CStackFrame* frame,T*& value,rtti::IType*& type,Lane lane,size_t slot,const char* expectedName){
+void ReadOutput(CStackFrame* frame,T*& value,rtti::IType*& type,Lane lane,size_t slot,const char* expectedName,
+                bool* cetFloat4Slot=nullptr){
     // CET 1.37.1 constructs ParamOp 27 + RTTI pointer + storage pointer.
-    // Observe that encoding only for the known synthetic Lua caller.
-    // Keep opcode execution and the existing typed-output predicate unchanged.
+    // For an exceptional float4 output alignment, prove the actual caller
+    // placeholder identity, not just the decoded address. The full CET
+    // caller/context check still runs before the producer starts.
     const bool detail=gcet::diagnostics::counters.ClaimDetail(lane,slot);
     unsigned opcode=0,consumed=0;
     bool rawAvailable=false;
     void* rawType=nullptr;
     void* rawValue=nullptr;
     const auto* start=frame->code;
-    if(detail&&start){
+    GetParameter(frame,&value);
+    type=frame->dataType;
+    const bool needsSlotProof=cetFloat4Slot&&value&&
+        reinterpret_cast<uintptr_t>(value)%16==8;
+    if((detail||needsSlotProof)&&start&&frame->code){
+        const auto begin=reinterpret_cast<uintptr_t>(start);
+        const auto end=reinterpret_cast<uintptr_t>(frame->code);
+        if(end>=begin&&end-begin<=UINT32_MAX)consumed=static_cast<unsigned>(end-begin);
         opcode=static_cast<unsigned char>(*start);
-        if(opcode==27&&frame->func&&frame->func->fullName==CName("$Lua")&&
+        if(opcode==27&&consumed==1+2*sizeof(void*)&&frame->func&&frame->func->fullName==CName("$Lua")&&
            frame->func->shortName==CName("$Lua")&&frame->func->params.Size()==0){
             std::memcpy(&rawType,start+1,sizeof(rawType));
             std::memcpy(&rawValue,start+1+sizeof(rawType),sizeof(rawValue));
             rawAvailable=true;
         }
     }
-    GetParameter(frame,&value);
-    type=frame->dataType;
+    if(cetFloat4Slot)*cetFloat4Slot=needsSlotProof&&rawAvailable&&consumed==1+2*sizeof(void*)&&
+        rawType==type&&rawValue==value&&frame->data==value;
     if(detail){
-        if(start&&frame->code)consumed=static_cast<unsigned>(
-            reinterpret_cast<uintptr_t>(frame->code)-reinterpret_cast<uintptr_t>(start));
         auto* rtti=CRTTISystem::Get();
         auto* expected=rtti?rtti->GetType(expectedName):nullptr;
         // Never invoke virtual methods on an unrecognized RTTI address.
@@ -248,8 +256,18 @@ void ReadOutput(CStackFrame* frame,T*& value,rtti::IType*& type,Lane lane,size_t
     }
 }
 template<class T>
-bool ValidOutput(T* value,rtti::IType* actual,rtti::IType* expected,Lane lane){
-    switch(InspectOutStorage(value,actual,expected,sizeof(T))){
+bool ValidOutput(T* value,rtti::IType* actual,rtti::IType* expected,Lane lane,
+                 bool exactCetSlot=false){
+    // Only these two named fixed-layout RTTI values use byte publication.
+    // Scalar, Euler and every Blackboard slot retain strict validation.
+    auto status=OutStorageStatus::Null;
+    if constexpr(std::is_same_v<T,Vector4>||std::is_same_v<T,Quaternion>){
+        static_assert(sizeof(T)==16);
+        status=InspectCetFloat4OutStorage(value,actual,expected,exactCetSlot);
+        if(exactCetSlot&&status==OutStorageStatus::Valid)
+            Record(lane,Code::CetFloat4ByteSlot);
+    }else status=InspectOutStorage(value,actual,expected,sizeof(T));
+    switch(status){
     case OutStorageStatus::Valid:return true;
     case OutStorageStatus::Null:Record(lane,Code::OutputNull);break;
     case OutStorageStatus::TypeMissing:Record(lane,Code::OutputTypeMissing);break;
@@ -272,10 +290,11 @@ void ReadPose(IScriptable* context,CStackFrame* frame,int32_t* out,int64_t) {
     Receiver receiver;
     Vector4* pos=nullptr;Quaternion* orientation=nullptr;float* yaw=nullptr;EulerAngles* angles=nullptr;
     rtti::IType *posType=nullptr,*orientationType=nullptr,*yawType=nullptr,*anglesType=nullptr;
+    bool posCetSlot=false,orientationCetSlot=false;
     GetParameter(frame,&receiver);
-    ReadOutput(frame,pos,posType,lane,0,"Vector4");
+    ReadOutput(frame,pos,posType,lane,0,"Vector4",&posCetSlot);
     if constexpr(FullEuler)ReadOutput(frame,angles,anglesType,lane,1,"EulerAngles");
-    else {ReadOutput(frame,orientation,orientationType,lane,1,"Quaternion");ReadOutput(frame,yaw,yawType,lane,2,"Float");}
+    else {ReadOutput(frame,orientation,orientationType,lane,1,"Quaternion",&orientationCetSlot);ReadOutput(frame,yaw,yawType,lane,2,"Float");}
     frame->code++;
     if(!out){Record(lane,Code::NoResult);return;}
     *out=static_cast<int32_t>(Result::Unsupported);
@@ -294,12 +313,12 @@ void ReadPose(IScriptable* context,CStackFrame* frame,int32_t* out,int64_t) {
     if(!FitsTypedStorage<sizeof(Vector4)>(b->vec)){Reject(lane,Code::PositionStorage);return;}
     if(!FitsTypedStorage<sizeof(Quaternion)>(b->quat)){Reject(lane,Code::OrientationStorage);return;}
     if(!FitsTypedStorage<sizeof(EulerAngles)>(b->angles)){Reject(lane,Code::EulerStorage);return;}
-    if(!ValidOutput(pos,posType,b->vec,lane)){Reject(lane,Code::PositionOutput);return;}
+    if(!ValidOutput(pos,posType,b->vec,lane,posCetSlot)){Reject(lane,Code::PositionOutput);return;}
     if constexpr(FullEuler){
         if(!ValidOutput(angles,anglesType,b->angles,lane)){Reject(lane,Code::EulerOutput);return;}
         if(!DisjointOut(pos,sizeof(*pos),angles,sizeof(*angles))){Reject(lane,Code::OutputOverlap);return;}
     }else{
-        if(!ValidOutput(orientation,orientationType,b->quat,lane)){Reject(lane,Code::OrientationOutput);return;}
+        if(!ValidOutput(orientation,orientationType,b->quat,lane,orientationCetSlot)){Reject(lane,Code::OrientationOutput);return;}
         if(!ValidOutput(yaw,yawType,b->floats,lane)){Reject(lane,Code::YawOutput);return;}
         if(!DisjointOut(pos,sizeof(*pos),orientation,sizeof(*orientation))||
            !DisjointOut(pos,sizeof(*pos),yaw,sizeof(*yaw))||
@@ -345,9 +364,12 @@ void ReadPose(IScriptable* context,CStackFrame* frame,int32_t* out,int64_t) {
     *out=static_cast<int32_t>(result);
     OrderedOutcome(lane,result);
     if(result==Result::Complete){
-        *pos=sample.position;
+        // No engine method, RTTI assignment, or aligned C++ object write
+        // receives the caller's possibly 8-byte-aligned float4 buffer.
+        PublishFloat4(pos,sample.position.X,sample.position.Y,sample.position.Z,sample.position.W);
         if constexpr(FullEuler)*angles=sample.euler;
-        else {*orientation=sample.orientation;*yaw=sample.euler.Yaw;}
+        else {PublishFloat4(orientation,sample.orientation.i,sample.orientation.j,
+                            sample.orientation.k,sample.orientation.r);*yaw=sample.euler.Yaw;}
         if constexpr(ShareSpatial)
             if(shared.valid)CompleteSharedSpatialPose(shared,{sample.position.X,sample.position.Y,sample.position.Z,sample.position.W});
     }
@@ -439,7 +461,21 @@ void ReadBoard(IScriptable* context,CStackFrame* frame,int32_t* out,int64_t) {
     if constexpr(LastBool)*boolValue=sample.last;
 }
 
-struct Arg {const char* type;const char* name;bool out=false;};
+// Resolve an existing strong handle descriptor, not a fabricated type.
+// The SDK's IBlackboard class name is not necessarily the registry key
+// for its handle. At post-register time the engine's own blackboard-system
+// getters are the authoritative alternative. Never use an unrelated handle,
+// weak reference, alias with a different inner class, or custom registration.
+bool ExactBoardHandle(rtti::IType* type,CClass* board){
+    return type&&board&&type->GetType()==rtti::ERTTIType::Handle&&
+        static_cast<CRTTIHandleType*>(type)->GetInnerType()==board&&
+        FitsTypedStorage<sizeof(Receiver),alignof(Receiver)>(type);
+}
+struct Arg {
+    const char* type;const char* name;bool out=false;
+    CName registeredName{};
+    CName TypeName() const {return registeredName.IsNone()?CName(type):registeredName;}
+};
 template<class T>
 void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> args) {
     auto* rtti=CRTTISystem::Get();
@@ -454,7 +490,7 @@ void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> ar
     // Observe all missing argument types at registration, without registering
     // a function that the previous first-missing check would have refused.
     bool allTypes=true;
-    for(const auto& a:args)if(!rtti->GetType(a.type)){missing(a.type,a.name);allTypes=false;}
+    for(const auto& a:args)if(!rtti->GetType(a.TypeName())){missing(a.type,a.name);allTypes=false;}
     if(!allTypes)return;
     // CET's own 264-byte marshalling buffer fits at most 15 ordinary
     // 17-byte parameters and the ParamEnd opcode.
@@ -463,7 +499,7 @@ void Register(Lane lane,const char* name,T handler,std::initializer_list<Arg> ar
     if(!fn){Record(lane,Code::RegisterCreateFailed);return;}
     fn->flags={.isNative=true,.isStatic=true};
     if(!fn->SetReturnType("Int32")){Record(lane,Code::RegisterReturnFailed);return;}
-    for(const auto& a:args)if(!fn->AddParam(a.type,a.name,a.out)){Record(lane,Code::RegisterParamFailed);return;}
+    for(const auto& a:args)if(!fn->AddParam(a.TypeName(),a.name,a.out)){Record(lane,Code::RegisterParamFailed);return;}
     rtti->RegisterFunction(fn);
     Record(lane,Code::Registered);
 }
@@ -481,12 +517,26 @@ void RegisterProducerReads(){
     Register(Lane::PositionEuler,"GCETReadPlayerPositionEulerV1",ReadPose<true,true>,{
         {"handle:entEntity","player"},{"Vector4","position",true},
         {"EulerAngles","angles",true}});
+    const auto boardHandle=RegisteredBoardHandleName<CName>(CRTTISystem::Get(),ExactBoardHandle);
+    if(boardHandle.IsNone()){
+        gcet::diagnostics::counters.Detail(
+            "G-NativeRuntime DIAG Blackboard: no unique registered strong handle for gameIBlackboard");
+        Record(Lane::Board4Int,Code::RegisterTypeMissing);
+        Record(Lane::Board3IntBool,Code::RegisterTypeMissing);
+        return;
+    }
+    {
+        char line[192];
+        std::snprintf(line,sizeof(line),"G-NativeRuntime DIAG Blackboard verified registered handle hash=%llx",
+            static_cast<unsigned long long>(boardHandle.hash));
+        gcet::diagnostics::counters.Detail(line);
+    }
     Register(Lane::Board4Int,"GCETReadBlackboard4IntV1",ReadBoard<false>,{
-        {"handle:gameIBlackboard","board"},
+        {"handle:gameIBlackboard","board",false,boardHandle},
         {IntKey::NAME,"key1"},{IntKey::NAME,"key2"},{IntKey::NAME,"key3"},{IntKey::NAME,"key4"},
         {"Int32","value1",true},{"Int32","value2",true},{"Int32","value3",true},{"Int32","value4",true}});
     Register(Lane::Board3IntBool,"GCETReadBlackboard3IntBoolV1",ReadBoard<true>,{
-        {"handle:gameIBlackboard","board"},
+        {"handle:gameIBlackboard","board",false,boardHandle},
         {IntKey::NAME,"key1"},{IntKey::NAME,"key2"},{IntKey::NAME,"key3"},{BoolKey::NAME,"key4"},
         {"Int32","value1",true},{"Int32","value2",true},{"Int32","value3",true},{"Bool","value4",true}});
 }

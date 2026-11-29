@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <utility>
 
 namespace gcet::producer {
@@ -48,6 +49,27 @@ OutStorageStatus InspectOutStorage(const void* address,const Type* actual,const 
 template<class Type>
 bool ValidOutStorage(const void* address,const Type* actual,const Type* expected,size_t size) {
     return InspectOutStorage(address,actual,expected,size)==OutStorageStatus::Valid;
+}
+// CET 1.37.1 passes size-allocated, caller-owned float4 placeholders.
+// Admit only the observed 8-byte-aligned slot, and only when the caller
+// proved the raw ParamOp type/address matches the decoded direct slot.
+// All other output types and unknown caller shapes retain strict admission.
+template<class Type>
+OutStorageStatus InspectCetFloat4OutStorage(const void* address,const Type* actual,
+                                            const Type* expected,bool exactCetSlot) {
+    auto status=InspectOutStorage(address,actual,expected,16);
+    if(status!=OutStorageStatus::AddressMisaligned||!exactCetSlot)return status;
+    const auto p=reinterpret_cast<uintptr_t>(address);
+    if(actual->GetAlignment()!=16||(p%16)!=8)return status;
+    if(p>UINTPTR_MAX-16)return OutStorageStatus::AddressOverflow;
+    return OutStorageStatus::Valid;
+}
+// The destination is a byte range, never an aligned SDK Quaternion lvalue.
+// The caller must admit all output ranges before invoking any engine getter.
+inline void PublishFloat4(void* destination,float x,float y,float z,float w) noexcept {
+    static_assert(sizeof(float)==4);
+    const std::array<float,4> fields{x,y,z,w};
+    std::memcpy(destination,fields.data(),sizeof(fields));
 }
 inline bool DisjointOut(const void* a,size_t as,const void* b,size_t bs) {
     const auto x=reinterpret_cast<uintptr_t>(a),y=reinterpret_cast<uintptr_t>(b);

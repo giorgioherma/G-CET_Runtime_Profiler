@@ -1,5 +1,7 @@
 #include "OrderedProducerRead.hpp"
 #include "TypedProducerResult.hpp"
+#include "RegisteredBoardHandle.hpp"
+#include <string_view>
 #include <cstring>
 #include <stdexcept>
 #include <array>
@@ -77,12 +79,93 @@ static void CheckTypedResult(){
     Require(InspectOutStorage(storage.data(),&type,&type,16)==OutStorageStatus::AlignmentInvalid,"alignment metadata reason");
     type.alignment=16;
     Require(InspectOutStorage(reinterpret_cast<void*>(UINTPTR_MAX-15),&type,&type,16)==OutStorageStatus::AddressOverflow,"address range reason");
+    // Exact live CET layout: base+8 with four float fields. Preserve all
+    // bytes, including W / quaternion r, and guard neighboring storage.
+    storage.fill(std::byte{0xA5});
+    Require(InspectCetFloat4OutStorage(storage.data()+8,&type,&type,true)==OutStorageStatus::Valid,
+            "verified CET 8-byte float4 slot");
+    Require(InspectCetFloat4OutStorage(storage.data()+8,&type,&type,false)==OutStorageStatus::AddressMisaligned,
+            "unproven CET slot admitted");
+    Require(InspectCetFloat4OutStorage(storage.data()+4,&type,&type,true)==OutStorageStatus::AddressMisaligned,
+            "unobserved alignment admitted");
+    Require(InspectCetFloat4OutStorage(storage.data()+8,&foreign,&type,true)==OutStorageStatus::TypeMismatch,
+            "same-size foreign RTTI admitted");
+    Require(InspectCetFloat4OutStorage(reinterpret_cast<void*>(UINTPTR_MAX-7),&type,&type,true)==OutStorageStatus::AddressOverflow,
+            "misaligned overflowing range admitted");
+    PublishFloat4(storage.data()+8,1.25f,-2.5f,3.75f,0.625f);
+    std::array<float,4> published{};
+    std::memcpy(published.data(),storage.data()+8,16);
+    Require(published==std::array<float,4>{1.25f,-2.5f,3.75f,0.625f},"complete float4 publication");
+    for(size_t i=0;i<storage.size();++i)
+        if(i<8||i>=24)Require(storage[i]==std::byte{0xA5},"float4 write crossed slot boundary");
     Require(DisjointOut(storage.data(),16,storage.data()+16,16),"adjacent output slots");
     Require(!DisjointOut(storage.data(),16,storage.data()+8,16),"overlapping outputs");
     std::cout<<"Typed RTTI result: lifecycle, failure, exception, layout and out-slot validation PASS\n";
 }
+// Exercise the same registry-name selection used by the actual plugin,
+// with engine SDK objects modeled only at the relevant descriptor boundary.
+struct Name {
+    std::string_view value{};
+    constexpr Name()=default;
+    constexpr Name(const char* s):value(s){}
+    bool IsNone()const{return value.empty();}
+    bool operator==(const Name&)const=default;
+};
+struct BoardType {
+    Name name,computed;
+    bool exact=false;
+    Name GetName()const{return name;}
+    Name GetComputedName()const{return computed;}
+};
+struct Property {BoardType* type;};
+struct Function {Name shortName;Property* returnType;};
+struct Functions {
+    std::vector<Function*> values;
+    uint32_t Size()const{return static_cast<uint32_t>(values.size());}
+    Function* operator[](uint32_t i)const{return values[i];}
+};
+struct BoardClass {Functions funcs;BoardClass* parent=nullptr;};
+struct Registry {
+    BoardClass board,system;
+    std::vector<std::pair<Name,BoardType*>> types;
+    BoardClass* GetClass(Name n){
+        if(n==Name("gameIBlackboard"))return &board;
+        if(n==Name("gameIBlackboardSystem"))return &system;
+        return nullptr;
+    }
+    BoardType* GetType(Name n){
+        for(auto [key,type]:types)if(key==n)return type;
+        return nullptr;
+    }
+};
+static void CheckRegisteredBoardHandle(){
+    Registry r;
+    BoardType canonical{"handle:gameIBlackboard","canonical",true};
+    BoardType actual{"unregistered-name","registered-alias",true};
+    BoardType wrong{"wrong","wrong",false};
+    BoardType second{"other-handle","other-handle",true};
+    Property pActual{&actual},pWrong{&wrong},pSecond{&second};
+    Function getter{"Get",&pActual},wrongGetter{"Get",&pWrong},other{"Other",&pSecond},
+             secondGetter{"GetLocalInstanced",&pSecond};
+    r.system.funcs.values={&getter,&wrongGetter,&other};
+    auto find=[&]{return RegisteredBoardHandleName<Name>(&r,
+        [&](BoardType* type,BoardClass* cls){return type&&type->exact&&cls==&r.board;});};
+    r.types={{canonical.name,&canonical}};
+    Require(find()==canonical.name,"existing exact canonical strong handle");
+    r.types={{canonical.name,&wrong},{actual.computed,&actual},{second.name,&second}};
+    Require(find()==actual.computed,"registered getter alias instead of invalid canonical type");
+    r.system.funcs.values.push_back(&secondGetter);
+    Require(find().IsNone(),"ambiguous registered strong handles");
+    r.system.funcs.values.pop_back();
+    r.types={{canonical.name,&wrong},{actual.computed,&wrong}};
+    Require(find().IsNone(),"getter type does not resolve to identical registered descriptor");
+    r.types.clear();
+    Require(find().IsNone(),"missing handle must not be fabricated");
+    std::cout<<"Blackboard handle: canonical, getter alias, foreign, ambiguous and missing registration PASS\n";
+}
 int main(){
     CheckTypedResult();
+    CheckRegisteredBoardHandle();
     // Exact same helper invoked by the plugin's actual pose and PSM
     // handlers. Each failure position must stop at that read, never publish
     // partial output or invoke a reader on admission refusal.
