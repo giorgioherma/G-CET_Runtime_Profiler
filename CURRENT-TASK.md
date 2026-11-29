@@ -8,3 +8,5 @@ Owner authorized correction of confirmed CET output-slot alignment and Blackboar
 SharedPose loaded-game execution now verified on #109 (14,769/14,769); do not modify it for Blackboard. Current work restricted to Blackboard descriptor resolution/registration and validation. Preserve disabled mutable receiver/key batches.
 
 #111 establishes startup/console timing defect; correct only registration phase using existing Running entry, verify actual canonical type and function visibility via CET Game lookup. No polling, new hooks, mapper mutation or semantic adoption. Loaded pose evidence 42,696/42,696 across three sessions. Validate Blackboard native read parity manually before evaluating any future safe adoption.
+
+Both targeted compatibility defects verified in loaded #112, including four Blackboard console batches across idle and mounted states. Owner requests combined experimental GCO package and profile. Preserve exact tested native artifact; diagnostics retained for first measurement. No additional consumer adoption, mutable batching or native source changes before capture.
