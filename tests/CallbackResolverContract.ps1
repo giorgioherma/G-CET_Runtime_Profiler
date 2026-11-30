@@ -2628,8 +2628,9 @@ finally {
 }
 
 
-# Source-compatible locally edited ActionRouter must remain unchanged within
-# the Resolver pass. An incompatible ActionRouter must not be overwritten.
+# Source-compatible locally edited ActionRouter must retain every author
+# byte. Only the exact proven additive native demand fragments may appear.
+# An incompatible ActionRouter must still remain byte-for-byte unchanged.
 $customRouterPath=Join-Path $foreignMods '0-Engine\modules\G-CET\ActionRouter.lua'
 New-Item -ItemType Directory -Force (Split-Path $customRouterPath) | Out-Null
 $routerEncoded=Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\resolver-runtime\0-Engine\modules\ActionRouter.lua.b64') -Raw
@@ -2647,8 +2648,38 @@ try {
     if ($null -eq $routeEntry) { throw 'Version-fluid pass omitted existing ActionRouter.' }
     $routeReader=[IO.StreamReader]::new($routeEntry.Open())
     try {$generatedRouterText=$routeReader.ReadToEnd()} finally {$routeReader.Dispose()}
-    if ($generatedRouterText -cne $routerText) {
-        throw 'The generated ActionRouter overwrote source-compatible custom code.'
+    # Reverse only the exact generator-owned helper bodies and the seven
+    # exact known hook lines. This is a test of additive preservation, not
+    # a generator repair pass. Unknown edits, deleted author lines, changes
+    # to custom extensions or duplicate fragments must fail byte equality.
+    $transportSource=Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\src\G.CETProfiler.Core\Services\ZeroEngineObserverDemandSource.cs') -Raw
+    $restoredRouter=$generatedRouterText
+    $ownedHooks=@(
+        @{ name='RouterHelper'; hook='if phase == "before" then __gcetObserverChanged() end'; count=3 },
+        @{ name='AfterRouterHelper'; hook='if phase == "after" then __gcetAfterChanged() end'; count=3; entry='if __gcetAfterEntry then __gcetAfterEntry() end' }
+    )
+    foreach ($owned in $ownedHooks) {
+        $shape=[regex]::Match($transportSource, ('private const string '+$owned.name+' = """\r?\n(?<body>[\s\S]*?)\r?\n""";'))
+        if (!$shape.Success) { throw "Authoritative router helper missing: $($owned.name)" }
+        $body=$shape.Groups['body'].Value.Replace("`r`n","`n")+"`n"
+        $count=[regex]::Matches($restoredRouter,[regex]::Escape($body)).Count
+        $hookPattern='(?m)^[ \t]*'+[regex]::Escape($owned.hook)+'\r?\n'
+        $hookCount=[regex]::Matches($restoredRouter,$hookPattern).Count
+        if ($count -gt 1 -or $hookCount -ne ($owned.count*$count)) {
+            throw "Duplicate or incomplete additive router fragment: $($owned.name)"
+        }
+        if ($owned.ContainsKey('entry')) {
+            $entryPattern='(?m)^[ \t]*'+[regex]::Escape($owned.entry)+'\r?\n'
+            if ([regex]::Matches($restoredRouter,$entryPattern).Count -ne $count) {
+                throw 'After router entry hook does not match its exact owner.'
+            }
+            $restoredRouter=[regex]::Replace($restoredRouter,$entryPattern,'')
+        }
+        $restoredRouter=[regex]::Replace($restoredRouter,$hookPattern,'')
+        $restoredRouter=$restoredRouter.Replace($body,'')
+    }
+    if ($restoredRouter -cne $routerText) {
+        throw 'The generated ActionRouter changed or deleted source-compatible custom code outside proven additive fragments.'
     }
 } finally {$routerArchive.Dispose()}
 
