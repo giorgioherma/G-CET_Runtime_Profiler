@@ -324,10 +324,10 @@ registerForEvent("onShutdown", __gcetDirectGuard.Cancel)
             if(dep==table)
             {
                 if(!At(t,d+2,"{"))return false;
-                int braces=1,j=d+3;
-                for(;j<t.Length&&braces!=0;j++)
-                {if(t[j].Value=="{")braces++;else if(t[j].Value=="}")braces--;}
-                if(braces!=0||!EndsStatement(candidate,t,j-1))return false;
+                int initializerBraces=1,j=d+3;
+                for(;j<t.Length&&initializerBraces!=0;j++)
+                {if(t[j].Value=="{")initializerBraces++;else if(t[j].Value=="}")initializerBraces--;}
+                if(initializerBraces!=0||!EndsStatement(candidate,t,j-1))return false;
             }
             else if(dep==count)
             {
