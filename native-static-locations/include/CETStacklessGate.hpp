@@ -196,7 +196,8 @@ public:
     template<size_t Capacity>
     StacklessGate(uintptr_t base,const IndividualObserverBindings<Capacity>& bindings,
                   const DispatchEpoch& epoch,uintptr_t activeEdge,uintptr_t nextEdge,
-                  uint8_t chainStackOffset=0x68,uintptr_t originalGetter=0)
+                  uint8_t chainStackOffset=0x68,uintptr_t originalGetter=0,
+                  ObserverPhase observerPhase=ObserverPhase::Before)
         :base_(base),r15_(false){
         using Entry=typename IndividualObserverBindings<Capacity>::Entry;
         static_assert(std::is_standard_layout_v<Entry> && sizeof(Entry)<=127 && Capacity<=0x7fffffff);
@@ -222,8 +223,8 @@ public:
         Bytes({0x80,0x79,0x71,0});NE();
         Bytes({0x48,0x8b,0x41,0x58,0x48,0x3b,0x41,0x60});NE();
         Bytes({0x48,0x3b,0x41,0x68});Branch(0x87,fallback_);
-        // Same direct-mapped index as IndividualObserverBindings::Index
-        // for Before (phase zero). No per-dispatch subscriber scan.
+        // Same direct-mapped index as IndividualObserverBindings::Index.
+        // Phase is a compile-time island property, never a Lua predicate.
         if(originalGetter)Bytes({0x48,0x8b,0x06});
         else Bytes({0x48,0x89,0xf8});
         Bytes({0x48,0xc1,0xe8,4});
@@ -231,6 +232,9 @@ public:
         if(originalGetter)Bytes({0x48,0x8b,0x0e});
         else Bytes({0x48,0x89,0xf9});
         Bytes({0x48,0xc1,0xe9,13,0x48,0x31,0xc8});
+        if(observerPhase==ObserverPhase::After){
+            Bytes({0x35});Dword(0x7f4a7c15u); // low bits of phase hash
+        }
         Bytes({0x25});Dword(static_cast<uint32_t>(Capacity-1));
         Bytes({0x48,0x6b,0xc0,static_cast<uint8_t>(sizeof(Entry))});
         Bytes({0x48,0x8d,0x0d});Rip(table);Bytes({0x48,0x01,0xc8});
@@ -243,7 +247,7 @@ public:
         }
         Bytes({0x48,0x8b,0x4c,0x24,chainStackOffset});
         Bytes({0x48,0x39,0x48,static_cast<uint8_t>(chain)});NE();
-        Bytes({0x80,0x78,static_cast<uint8_t>(phase),0});NE();
+        Bytes({0x80,0x78,static_cast<uint8_t>(phase),static_cast<uint8_t>(observerPhase)});NE();
         Bytes({0x48,0x8b,0x0d});Rip(ep);
         Bytes({0x48,0x39,0x48,static_cast<uint8_t>(token)});NE();
         CmpZero(depth,true);NE();

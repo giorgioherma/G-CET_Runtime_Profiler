@@ -71,7 +71,7 @@ void MultiInvoke(MultiArgs* a,uintptr_t context,uint32_t tag){
     if(a->record){Check(a->used<a->trace.size(),"trace overflow");a->trace[a->used++]=tag;}
     if(a->wake&&tag==0)Check(a->data->bindings.SetDemand(GetCurrentThreadId(),a->handles[2],true),"same-dispatch wake");
 }
-void IndividualLoop(){
+void IndividualLoop(ObserverPhase observerPhase=ObserverPhase::Before){
     auto* p=static_cast<uint8_t*>(VirtualAlloc(nullptr,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Check(p!=nullptr,"multi-context fixture arena");
     auto* data=new(p+4096) MultiData;
@@ -104,7 +104,7 @@ void IndividualLoop(){
             jump(loop,island);
             StacklessGate gate(reinterpret_cast<uintptr_t>(island),data->bindings,data->epoch,
                 reinterpret_cast<uintptr_t>(active),reinterpret_cast<uintptr_t>(tail),chainSlot,
-                profiled?reinterpret_cast<uintptr_t>(getter):0);
+                profiled?reinterpret_cast<uintptr_t>(getter):0,observerPhase);
             Check(gate.Code().size()<448,"individual gate capacity");
             Check(bool(gate.RelocatedReturn())==profiled,"relocated getter return identity");
             std::memcpy(island,gate.Code().data(),gate.Code().size());
@@ -133,12 +133,12 @@ void IndividualLoop(){
     std::array<uintptr_t,36> pointers{};
     Chain chainFixture,foreignFixture;
     MultiArgs a;a.chain=reinterpret_cast<uintptr_t>(chainFixture.bytes.data());a.begin=pointers.data();a.end=a.begin+pointers.size();
-    chainFixture.Vector(16,reinterpret_cast<uintptr_t>(a.begin),reinterpret_cast<uintptr_t>(a.end),reinterpret_cast<uintptr_t>(a.end));
+    chainFixture.Vector(observerPhase==ObserverPhase::After?48:16,reinterpret_cast<uintptr_t>(a.begin),reinterpret_cast<uintptr_t>(a.end),reinterpret_cast<uintptr_t>(a.end));
     a.data=data;a.callback=&MultiInvoke;
     const auto thread=GetCurrentThreadId();
     for(size_t i=0;i<35;++i){
         contexts[i].tag=static_cast<uint32_t>(i);
-        auto id=IndividualIdentity{a.chain,reinterpret_cast<uintptr_t>(&contexts[i]),ObserverPhase::Before};
+        auto id=IndividualIdentity{a.chain,reinterpret_cast<uintptr_t>(&contexts[i]),observerPhase};
         a.handles[i]=data->bindings.Bind(thread,data->epoch.Current(),id);
         Check(a.handles[i]!=0,"individual distinct live storage");
         pointers[i+(i>=1?1:0)]=id.context;
@@ -173,6 +173,19 @@ void IndividualLoop(){
     a.record=true;a.wake=true;a.used=0;run[3](&a);
     Check(a.calls==3&&a.used==3&&a.trace[0]==0&&a.trace[1]==99&&a.trace[2]==2,"profiled mixed same-dispatch order");
     a.record=false;a.wake=false;a.calls=0;
+    if(observerPhase==ObserverPhase::After){
+        // An original function runs between the Before and After phases.
+        // Its completed wake must be visible to the emitted After loop.
+        for(auto h:a.handles)Check(data->bindings.SetDemand(thread,h,false),"After idle");
+        auto original=[&]{Check(data->bindings.SetDemand(thread,a.handles[4],true),"original function wakes After");};
+        original();a.record=true;a.used=0;run[1](&a);
+        Check(a.calls==2&&a.trace[0]==99&&a.trace[1]==4,"After sees original-function wake and foreign observer");
+        a.calls=0;a.used=0;run[3](&a);
+        Check(a.calls==2&&a.trace[0]==99&&a.trace[1]==4,"profiled After sees original wake");
+        a.record=false;a.calls=0;
+        // Same chain/context in the opposite phase is not authorization.
+        Check(!data->bindings.CanSkip(thread,{a.chain,reinterpret_cast<uintptr_t>(&contexts[0]),ObserverPhase::Before}),"phase identity");
+    }
     chainFixture.bytes[CompiledChainView::GC]=std::byte{1};
     run[1](&a);run[3](&a);Check(a.calls==72,"late GC obligation keeps all callbacks");
     chainFixture.bytes[CompiledChainView::GC]=std::byte{0};a.calls=0;
@@ -185,7 +198,7 @@ void IndividualLoop(){
     Check(a.calls==72,"invalid epoch stock execution on both layouts");
     for(size_t i=0;i<35;++i){
         a.handles[i]=data->bindings.Bind(thread,data->epoch.Current(),
-            {a.chain,reinterpret_cast<uintptr_t>(&contexts[i]),ObserverPhase::Before});
+            {a.chain,reinterpret_cast<uintptr_t>(&contexts[i]),observerPhase});
         Check(a.handles[i]!=0,"new epoch bind");
     }
     // Report CPU cost, never make wall-clock timing a CI pass threshold.
@@ -289,6 +302,7 @@ int main(){
     SixSiteTransaction();
     ColdInvocationFrame();
     IndividualLoop();
+    IndividualLoop(ObserverPhase::After);
     Check(__readgsqword(0x48)==GetCurrentThreadId(),"TEB owner thread identity");
     Arena a;Check(a.p!=nullptr,"allocate research gate arena");
     auto* d=new(a.p+GuardArena::CodeBytes) Data;

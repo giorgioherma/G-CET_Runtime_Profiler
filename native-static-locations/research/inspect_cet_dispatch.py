@@ -643,6 +643,131 @@ def prove_before_invocation_frame(pe, pdb, ins, start, end, unwind, profiler=Fal
     return result
 
 
+def prove_after_invocation_frame(pe, pdb, ins, start, end, unwind, profiler=False):
+    """Independently prove the After invocation and both island continuations.
+
+    The original function and all shared preparation/cleanup remain stock.
+    Exact frame, saved chain, phase membership and post-original demand are
+    separate from the already admitted Before path.
+    """
+    from capstone import CS_AC_WRITE, CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET
+    from capstone.x86_const import X86_OP_MEM, X86_OP_IMM, X86_OP_REG, X86_REG_RSP, X86_REG_RBP
+    by = {i.address:i for i in ins}
+    if profiler:
+        expected=(0x1147e0,0x11545a,0x6ce410)
+        save, slot, first, tail, back = 0x114823,0x58,0x115090,0x1152a5,0x1152ac
+        calls, callee = (0x1150ba,0x11515d),0xa7860
+        stock="e85be6f8ff"
+        savebytes="48894c2458"
+        active=first+5
+        require(pe.read_rva(callee,1)!=b"", "profiled protected invocation unavailable")
+        require(pe.read_rva(0xa36f0,18).hex()=="4883ec288b0d8282310165488b0425580000",
+                "profiled After getter scratch inputs changed")
+        require(by[first].operands[0].imm==0xa36f0 and
+                pe.read_rva(active,11).hex()=="0fb69088a400009083cf04",
+                "profiled After getter/flags changed")
+    else:
+        expected=(0x1092d0,0x109fab,0x675380)
+        save, slot, first, tail, back = 0x109313,0x68,0x109b70,0x109e1a,0x109e23
+        calls, callee = (0x109bee,0x109ccd),0x54df00
+        stock="488b3e8b4710"
+        savebytes="48894c2468"
+        active=first+6
+    require((start,end,unwind)==expected,"After frame extent or unwind changed")
+    require(by[save].bytes.hex()==savebytes,"After chain save changed")
+    require(pe.read_rva(first,len(bytes.fromhex(stock))).hex()==stock,"After entry span changed")
+    require(active in by and by[tail].bytes.hex()=="4883c608" and
+            by[back].mnemonic=="jne" and by[back].operands[0].imm==first,
+            "After iterator advance/backedge changed")
+    require(not any(x.group(CS_GRP_JUMP) and x.operands and x.operands[0].type==X86_OP_IMM and
+                    first<x.operands[0].imm<active for x in ins),
+            "incoming edge inside After entry")
+    # Locate the actual After vector origin (PDB offset 48 + vector begin 8).
+    # The base must derive from the saved chain; no intervening base write.
+    setups=[x for x in ins if first-0x200<=x.address<first and x.mnemonic=="mov" and
+            len(x.operands)==2 and x.operands[0].type==X86_OP_REG and
+            x.reg_name(x.operands[0].reg)=="rsi" and x.operands[1].type==X86_OP_MEM and
+            x.operands[1].mem.disp==0x38 and not x.operands[1].mem.index]
+    require(len(setups)==1,"After vector iterator origin missing or ambiguous")
+    setup=setups[0]; base=setup.operands[1].mem.base
+    previous=[x for x in ins if setup.address-0x300<=x.address<setup.address and
+              base in x.regs_access()[1]]
+    require(previous,"After vector base origin missing")
+    origin=previous[-1]
+    require(origin.mnemonic=="mov" and len(origin.operands)==2 and
+            origin.operands[0].type==X86_OP_REG and origin.operands[0].reg==base and
+            origin.operands[1].type==X86_OP_MEM and
+            origin.operands[1].mem.base==X86_REG_RSP and origin.operands[1].mem.disp==slot,
+            f"After vector base is not saved chain: {origin.address:#x} {origin.mnemonic} {origin.op_str}")
+    for x in ins:
+        if setup.address<x.address<first:
+            require(not {"rsi","esi","si","sil"}.intersection(x.reg_name(r) for r in x.regs_access()[1]),
+                    "After iterator overwritten before loop")
+        if not save<x.address<tail: continue
+        _,writes=x.regs_access()
+        require(not {"rsp","esp","sp","spl"}.intersection(x.reg_name(r) for r in writes
+                if not (x.group(CS_GRP_CALL) and x.reg_name(r) in ("rsp","esp","sp","spl"))),
+                "After frame stack pointer changed")
+        if first<=x.address:
+            require(not {"rsi","esi","si","sil"}.intersection(x.reg_name(r) for r in writes),
+                    "After callback iterator changed")
+        for op in x.operands:
+            if op.type==X86_OP_MEM and op.access & CS_AC_WRITE and op.mem.base in (X86_REG_RSP,X86_REG_RBP):
+                offset=op.mem.disp+(0x100 if op.mem.base==X86_REG_RBP else 0)
+                require(offset+op.size<=slot or offset>=slot+8,
+                        f"After saved chain slot overwritten at {x.address:#x}")
+    returns=[]
+    for at in calls:
+        x=by[at]
+        require(x.group(CS_GRP_CALL) and x.operands[0].type==X86_OP_IMM and x.operands[0].imm==callee,
+                "After protected invocation changed")
+        returns.append(hex(x.address+x.size))
+    names=[name for name,section,offset in pdb.public_records(pe)
+           if 1<=section<=len(pe.sections) and pe.sections[section-1][2]+offset==callee]
+    require(any("protected_function" in x for x in names) if profiler else any("lua_pcall" in x for x in names),
+            "After protected invocation symbol missing")
+    # The skip edge may not consume clobbered volatile scratch. A known
+    # no-argument getter on the profiler loop kills both RAX and RCX.
+    def dead(entry, aliases, full, call_argument):
+        pending, seen, kills=[entry],set(),[]
+        while pending:
+            at=pending.pop()
+            if at in seen: continue
+            seen.add(at)
+            x=by.get(at)
+            require(x is not None,"unknown After successor")
+            rd,wr=x.regs_access()
+            require(not aliases.intersection(x.reg_name(r) for r in rd),
+                    f"After scratch live at {at:#x}: {x.mnemonic} {x.op_str}")
+            if full.intersection(x.reg_name(r) for r in wr):
+                require(x.mnemonic in ("mov","lea","movzx","movsxd","pop"),"unproven After scratch kill")
+                kills.append(hex(at));continue
+            if x.group(CS_GRP_CALL):
+                known_getter=profiler and x.operands[0].type==X86_OP_IMM and x.operands[0].imm==0xa36f0
+                require(not call_argument or known_getter,"After scratch live as call argument")
+                kills.append(hex(at));continue
+            require(not x.group(CS_GRP_RET),"After scratch reaches return")
+            if x.group(CS_GRP_JUMP):
+                require(x.operands and x.operands[0].type==X86_OP_IMM,"indirect After successor")
+                pending.append(x.operands[0].imm)
+                if x.mnemonic=="jmp":continue
+            pending.append(at+x.size)
+        require(kills,"no After scratch kill")
+        return sorted(kills)
+    rcx={"rcx","ecx","cx","cl","ch"};rax={"rax","eax","ax","al","ah"}
+    scratch={"next_rcx":dead(tail,rcx,{"rcx","ecx"},True),
+             "next_rax":dead(tail,rax,{"rax","eax"},False)}
+    if not profiler: scratch["active_rcx"]=dead(active,rcx,{"rcx","ecx"},True)
+    result={"frame":[hex(start),hex(end)],"unwind":hex(unwind),"chain_stack_offset":hex(slot),
+            "iterator":"rsi","origin":hex(origin.address),"setup":hex(setup.address),
+            "after_returns":returns,"guard":hex(first),"active":hex(active),"next":hex(tail),
+            "stock":stock,"tail_bytes":pe.read_rva(tail,back+by[back].size-tail).hex(),
+            "scratch":scratch,"protected_invocation":names[:8],
+            "scope":"AFTER FRAME AND SCRATCH EVIDENCE; live installation separate"}
+    print("INDIVIDUAL AFTER FRAME PROOF:",json.dumps(result),flush=True)
+    return result
+
+
 def observer_loop_evidence(pe, matches, layouts, pdb):
     """Locate actual observer callback loop evidence in the matched binary.
 
@@ -773,7 +898,8 @@ def observer_loop_evidence(pe, matches, layouts, pdb):
         "entry_setup":[describe(x) for x in ins if start<=x.address<0x1093e0],
         "loop_exit":[describe(x) for x in ins if 0x10962b<=x.address<0x109720]}),flush=True)
     frame_proof=prove_before_invocation_frame(pe,pdb,ins,start,end,unwind)
-    return {"entry_path":[hex(x) for x in path],
+    after_proof=prove_after_invocation_frame(pe,pdb,ins,start,end,unwind)
+    return {"after_invocation_frame":after_proof,"entry_path":[hex(x) for x in path],
             "before_invocation_frame":frame_proof,
             "body_extent":[hex(start),hex(end)],"unwind_rva":hex(unwind),
             "before_offset":chain["fields"]["Before"]["offset"],

@@ -12,7 +12,7 @@ from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_GRP_CALL, CS_GRP_JUMP
 from capstone.x86_const import X86_OP_IMM
 from inspect_cet_dispatch import (
     PE, PDB, TARGETS, sha, require, check_pair, class_layouts, branch_proof,
-    lock_proof, owner_layout_proof, personality_proof, prove_before_invocation_frame,
+    lock_proof, owner_layout_proof, personality_proof, prove_before_invocation_frame, prove_after_invocation_frame,
 )
 
 # Exact already-pinned profiler native #104, verified owner artifact.
@@ -122,7 +122,8 @@ def inspect(asi, symbols, pdbutil):
                           "last":[item(x) for x in body[-12:]],
                           "calls":[item(x) for x in body if x.group(CS_GRP_CALL)]})
         frame=prove_before_invocation_frame(pe,pdb,ins,start,end,unwind,profiler=True)
-        return {"extent":[hex(start),hex(end)],"unwind":hex(unwind),"loops":loops,
+        after=prove_after_invocation_frame(pe,pdb,ins,start,end,unwind,profiler=True)
+        return {"after_invocation_frame":after,"extent":[hex(start),hex(end)],"unwind":hex(unwind),"loops":loops,
                 "before_invocation_frame":frame,"individual_identity_and_skip_edge_proven":False}
     require(stage("observer_loop_candidates", loop_candidates) is not None,
             "pinned profiler cold invocation frame proof failed")
