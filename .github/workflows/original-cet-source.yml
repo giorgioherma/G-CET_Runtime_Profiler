@@ -198,7 +198,9 @@ jobs:
               !$idleHost.Contains('if eventName == "PlayerAction" then return __gcetLegacySubscribe(proxy, fn, source) end') -or
               !$idleHost.Contains('Events.PlayerAction:trigger(action)') -or
               !$idleHost.Contains('__gcetLegacyLane.SetActive(next(Events.PlayerAction.listeners) ~= nil)') -or
-              !$idleScheduler.Contains('function demand.OwnObserver(klass, method, setEntry, schedule)')) {
+              !$idleScheduler.Contains('function demand.OwnObserver(klass, method, setEntry, schedule, phase)') -or
+              !$idleScheduler.Contains('phase = phase or "before"') -or
+              !$idleScheduler.Contains('if phase == "after" then return native.prepareAfterLane(targetClass, targetMethod) end')) {
             throw 'LEGACY_OBSERVER_PRODUCTION_MISSING: actual generated host and Scheduler must share source-proven native demand'
           }
           Write-Host 'Production legacy PlayerAction native demand integration verified'
