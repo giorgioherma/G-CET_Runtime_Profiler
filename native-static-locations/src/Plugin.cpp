@@ -592,6 +592,25 @@ namespace {
             !target?"method-not-found":!target->parent?"method-parent-missing":
             gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
+    void ObserverPrepareLane(RED4ext::IScriptable*,RED4ext::CStackFrame* f,int32_t* out,int64_t) {
+        RED4ext::CName klass{},method{};
+        RED4ext::GetParameter(f,&klass);RED4ext::GetParameter(f,&method);f->code++;
+        auto* rtti=RED4ext::CRTTISystem::Get();auto* type=rtti?rtti->GetClass(klass):nullptr;
+        auto* target=type?type->GetFunction(method):nullptr;
+        *out=target&&target->parent?gcet::cet_dispatch::PrepareObserverLane(
+            reinterpret_cast<uintptr_t>(target->parent),target->fullName.hash):0;
+        ObserverLog("prepare-lane",target&&target->parent?gcet::cet_dispatch::ObserverLastStatus():"RTTI-target-missing",*out);
+    }
+    void ObserverBindLane(RED4ext::IScriptable*,RED4ext::CStackFrame* f,int32_t* out,int64_t) {
+        int32_t ticket=0;RED4ext::GetParameter(f,&ticket);f->code++;
+        *out=gcet::cet_dispatch::BindObserverLane(ticket);
+        ObserverLog("bind-lane",gcet::cet_dispatch::ObserverLastStatus(),*out);
+    }
+    void ObserverCancelLane(RED4ext::IScriptable*,RED4ext::CStackFrame* f,bool* out,int64_t) {
+        int32_t ticket=0;RED4ext::GetParameter(f,&ticket);f->code++;
+        *out=gcet::cet_dispatch::CancelObserverLane(ticket);
+        ObserverLog("cancel-lane",gcet::cet_dispatch::ObserverLastStatus(),*out);
+    }
     void ObserverBind(RED4ext::IScriptable*,RED4ext::CStackFrame* f,int32_t* out,int64_t) {
         f->code++;*out=gcet::cet_dispatch::BindObserver();
         ObserverLog("bind",gcet::cet_dispatch::ObserverLastStatus(),*out);
@@ -658,6 +677,10 @@ namespace {
         const char* demandTypes[]={"Int32","Bool"};
         const char* handleNames[]={"handle"};
         RegisterFunction("GCETObserverPrepare",ObserverPrepare,"Bool",observerNames,observerTypes,2);
+        const char* ticketNames[]={"ticket"};
+        RegisterFunction("GCETObserverPrepareLane",ObserverPrepareLane,"Int32",observerNames,observerTypes,2);
+        RegisterFunction("GCETObserverBindLane",ObserverBindLane,"Int32",ticketNames,intTypes,1);
+        RegisterFunction("GCETObserverCancelLane",ObserverCancelLane,"Bool",ticketNames,intTypes,1);
         RegisterFunction("GCETObserverBind",ObserverBind,"Int32",nullptr,nullptr,0);
         RegisterFunction("GCETObserverBindTarget",ObserverBindTarget,"Int32",observerNames,observerTypes,2);
         RegisterFunction("GCETObserverCancelTarget",ObserverCancelTarget,"Bool",observerNames,observerTypes,2);

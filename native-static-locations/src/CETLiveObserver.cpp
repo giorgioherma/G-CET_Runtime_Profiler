@@ -5,6 +5,7 @@
 #include "CETStacklessGate.hpp"
 #include "CETObserverIslands.hpp"
 #include "CETObserverInvocation.hpp"
+#include "CETObserverRequests.hpp"
 #include <windows.h>
 #include <atomic>
 #include <array>
@@ -25,7 +26,7 @@ struct ModuleRef {
     ~ModuleRef(){if(h)FreeLibrary(h);}
 };
 struct Discovery {std::atomic<uint8_t> armed{0};std::atomic<uint64_t> names{0};};
-struct Request {uintptr_t parent=0;uint64_t name=0;int32_t handle=0;};
+using Request=ObserverRequests<>::Request;
 constexpr uint64_t IndividualHandleBit=uint64_t{1}<<30;
 static_assert(sizeof(Discovery)<=GuardArena::Bytes-GuardArena::DiscoveryOffset);
 static_assert(sizeof(std::atomic<uint8_t>)==1&&std::atomic<uint8_t>::is_always_lock_free);
@@ -34,7 +35,7 @@ struct Session {
     const DispatchImageLayout* layout=nullptr;
     uintptr_t root=0;
     std::mutex requestsLock;
-    std::array<Request,64> requests{};
+    ObserverRequests<> requests;
     void* mutex=nullptr;
     ExecuteFn execute=nullptr;
     std::unique_ptr<GuardArena> arena;
@@ -82,25 +83,20 @@ bool Target(Session& s,const Identity& id,uintptr_t& parent,uint64_t& name)noexc
 }
 // All request operations are cold and serialized; never hold this lock
 // across original CET execution or an exclusive CET lease acquisition.
-Request* Find(Session& s,uintptr_t parent,uint64_t name)noexcept{
-    for(auto& r:s.requests)if(r.parent==parent&&r.name==name)return &r;
-    return nullptr;
-}
 void RefreshDiscovery(Session& s)noexcept{
     uint64_t mask=0;
     if(s.arena->Epoch().Current()&&!s.retiring&&!closed){
-        for(const auto& r:s.requests)if(r.parent&&!r.handle)mask|=uint64_t{1}<<(r.name&63);
+        for(const auto& r:s.requests)if(r.Pending())mask|=uint64_t{1}<<(r.name&63);
     }
     s.discovery->names.store(mask,std::memory_order_release);
     s.discovery->armed.store(mask?1:0,std::memory_order_release);
 }
-bool AddRequest(Session& s,uintptr_t parent,uint64_t name)noexcept{
+bool AddRequest(Session& s,uintptr_t parent,uint64_t name,bool ticketed,int32_t& ticket)noexcept{
     std::lock_guard lock(s.requestsLock);
-    if(s.retiring||closed||!s.arena->Epoch().Current()||Find(s,parent,name))return false;
-    for(auto& r:s.requests)if(!r.parent){
-        r={parent,name,0};RefreshDiscovery(s);return true;
-    }
-    return false;
+    if(s.retiring||closed||!s.arena->Epoch().Current())return false;
+    auto* r=s.requests.Add(parent,name,ticketed);
+    if(!r)return false;
+    ticket=r->ticket;RefreshDiscovery(s);return true;
 }
 SoleBeforeIdentity Chain(const void* chain)noexcept {
     std::array<std::byte,CompiledChainView::Size> bytes{};
@@ -147,8 +143,7 @@ bool ReleaseBinding(Session& s,uint64_t h)noexcept{
 // callback scope. MSVC /EHsc rejects destructible locals in __try.
 bool PendingTarget(Session& s,uintptr_t parent,uint64_t name)noexcept{
     std::lock_guard requests(s.requestsLock);
-    auto* r=Find(s,parent,name);
-    return r&&!r->handle&&s.arena->Epoch().Current();
+    return s.requests.PendingTarget(parent,name)&&s.arena->Epoch().Current();
 }
 // The two callsites execute with the original shared SRW ownership.
 // The tail enters here only during discovery; no copied CET prologue.
@@ -368,7 +363,7 @@ void RetainOnUncertain(std::unique_ptr<Session>& s)noexcept {
 }
 }
 
-bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
+static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed,int32_t& ticket) noexcept {
     discoveryStatus="no eligible ExecuteChain entry";
     if(!parent||!fullName)return Refuse("invalid-target");
     if(closed.load(std::memory_order_acquire))return Refuse("already-retired");
@@ -386,10 +381,10 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
             if(s->retiring||closed)return Refuse("retired-during-clear");
             s->arena->Binding().ResetAfterLockedClear();
             s->arena->Individual().ResetAfterLockedClear();
-            s->requests={};
+            s->requests.ResetAfterLockedClear();
             if(!s->arena->Epoch().CompleteLockedClear())return Refuse("clear-epoch-refused");
         }
-        if(!AddRequest(*s,parent,fullName))return Refuse("target-already-owned-or-capacity");
+        if(!AddRequest(*s,parent,fullName,ticketed,ticket))return Refuse("target-already-owned-or-capacity");
         if(closed.load(std::memory_order_acquire)){Disable(*s);return Refuse("retired-during-rearm");}
         Status("existing-session-target-accepted");return true;
     }
@@ -438,7 +433,7 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
         if(result==GuardResult::Success){
             auto* stable=s.release();
             session.store(stable,std::memory_order_release);
-            if(!AddRequest(*stable,parent,fullName)){
+            if(!AddRequest(*stable,parent,fullName,ticketed,ticket)){
                 Disable(*stable);closed.store(true,std::memory_order_release);
                 return Refuse("initial-target-refused");
             }
@@ -462,11 +457,17 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
         return Refuse("prepare-unknown-exception");
     }
 }
+bool PrepareObserver(uintptr_t parent,uint64_t fullName)noexcept{
+    int32_t ticket=0;return PrepareObserverImpl(parent,fullName,false,ticket);
+}
+int32_t PrepareObserverLane(uintptr_t parent,uint64_t fullName)noexcept{
+    int32_t ticket=0;return PrepareObserverImpl(parent,fullName,true,ticket)?ticket:0;
+}
 const char* ObserverLastStatus() noexcept {return observerStatus;}
 // Legacy no-argument Bind remains available to the installed #119 Lua
 // lane. Multi-lane generated hosts pass their own exact RTTI target, so
 // a nested/foreign callback cannot accidentally claim another pending lane.
-int32_t BindObserverTarget(uintptr_t expectedParent,uint64_t expectedName)noexcept{
+static int32_t BindObserverImpl(uintptr_t expectedParent,uint64_t expectedName,int32_t ticket)noexcept{
     auto* s=session.load(std::memory_order_acquire);
     if(!s||s->retiring||closed){Status("bind-no-live-owner-session");return 0;}
     if(!currentChain||!s->discovery->armed.load(std::memory_order_acquire)){
@@ -483,14 +484,21 @@ int32_t BindObserverTarget(uintptr_t expectedParent,uint64_t expectedName)noexce
         if(!context)return 0;
     }
     std::lock_guard requests(s->requestsLock);
-    if(!expectedParent){
-        size_t pending=0;for(const auto& r:s->requests)if(r.parent&&!r.handle)++pending;
+    if(!expectedParent&&!ticket){
+        size_t pending=0;for(const auto& r:s->requests)if(r.Pending()&&!r.ticket)++pending;
         if(pending!=1){Status("legacy-bind-ambiguous");return 0;}
     }
-    auto* request=Find(*s,parent,name);
+    auto* request=ticket?s->requests.Ticket(ticket):s->requests.Legacy(parent,name);
     auto& epoch=s->arena->Epoch();
-    if(!request||request->handle||!epoch.Current()||s->retiring||closed){
+    if(!request||!request->Pending()||request->parent!=parent||request->name!=name||!epoch.Current()||s->retiring||closed){
         Status("bind-target-not-pending");return 0;
+    }
+    const auto chainAddress=reinterpret_cast<uintptr_t>(currentChain);
+    const auto contextAddress=id?id.context:context;
+    if(auto* claimed=s->requests.Claimed(chainAddress,contextAddress)){
+        if(claimed->handle)ReleaseBinding(*s,static_cast<uint64_t>(claimed->handle));
+        s->requests.Poison(*claimed);
+        *request={};RefreshDiscovery(*s);Status("bind-duplicate-context-refused");return 0;
     }
     const auto token=epoch.Current();
     const auto internal=id?s->arena->Binding().Bind(GetCurrentThreadId(),token,id):
@@ -510,15 +518,29 @@ int32_t BindObserverTarget(uintptr_t expectedParent,uint64_t expectedName)noexce
         ReleaseBinding(*s,handle);
         *request={};RefreshDiscovery(*s);Status("bind-lifetime-refused");return 0;
     }
+    request->chain=chainAddress;request->context=contextAddress;
     request->handle=static_cast<int32_t>(handle);RefreshDiscovery(*s);
     Status(id?"bound-exact-sole-before":"bound-exact-individual-before");return request->handle;
 }
-int32_t BindObserver() noexcept{return BindObserverTarget(0,0);}
+int32_t BindObserverTarget(uintptr_t parent,uint64_t name)noexcept{return BindObserverImpl(parent,name,0);}
+int32_t BindObserver() noexcept{return BindObserverImpl(0,0,0);}
+int32_t BindObserverLane(int32_t ticket)noexcept{
+    if(ticket<=0){Status("invalid-request-ticket");return 0;}
+    return BindObserverImpl(0,0,ticket);
+}
+bool CancelObserverLane(int32_t ticket)noexcept{
+    auto* s=session.load(std::memory_order_acquire);
+    if(!s||ticket<=0)return Refuse("cancel-no-session-or-ticket");
+    std::lock_guard requests(s->requestsLock);
+    auto* r=s->requests.Ticket(ticket);
+    if(!r||!r->Pending())return Refuse("cancel-no-pending-ticket");
+    *r={};RefreshDiscovery(*s);Status("cancelled-pending-ticket");return true;
+}
 bool CancelObserverTarget(uintptr_t parent,uint64_t fullName)noexcept{
     auto* s=session.load(std::memory_order_acquire);
     if(!s||!parent||!fullName)return Refuse("cancel-no-session-or-target");
     std::lock_guard requests(s->requestsLock);
-    auto* r=Find(*s,parent,fullName);
+    auto* r=s->requests.Legacy(parent,fullName);
     if(!r||r->handle)return Refuse("cancel-no-pending-target");
     *r={};RefreshDiscovery(*s);Status("cancelled-pending-target");return true;
 }

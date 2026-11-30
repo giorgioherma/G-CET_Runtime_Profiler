@@ -1,4 +1,5 @@
 #include "CETObserverBinding.hpp"
+#include "CETObserverRequests.hpp"
 #include <array>
 #include <cstdlib>
 #include <iostream>
@@ -97,7 +98,29 @@ static void ExactBeforeMembership(){
     word(88,0x8000);word(96,0x8008);word(104,0x8010);
     Check(!CompiledChainView::ReadBefore(0x1000,bytes),"Override obligation refused");
 }
+static void SameTargetRequests(){
+    ObserverRequests<4> requests;
+    auto* a=requests.Add(10,20,true);
+    auto* b=requests.Add(10,20,true);
+    auto* legacy=requests.Add(10,20,false);
+    Check(a&&b&&legacy&&a->ticket>0&&b->ticket>a->ticket,"independent requests within one target");
+    const auto oldA=a->ticket,oldB=b->ticket;
+    Check(!requests.Add(10,20,false)&&requests.Legacy(10,20)==legacy,"legacy target remains unique");
+    Check(requests.Ticket(oldA)==a&&requests.Ticket(oldB)==b&&requests.PendingTarget(10,20),"ticket-scoped lookup");
+    a->handle=100;a->chain=1000;a->context=2000;
+    Check(requests.Claimed(1000,2000)==a&&!requests.Claimed(1000,2016),"exact duplicate recognition");
+    *b={};
+    Check(!requests.Ticket(oldB)&&requests.Ticket(oldA)==a&&requests.PendingTarget(10,20),"cancel B retains A and legacy");
+    requests.Poison(*a);
+    Check(!requests.Ticket(oldA)&&requests.Claimed(1000,2000)==a&&!a->Pending(),"duplicate tombstone until Clear");
+    auto* c=requests.Add(10,20,true);
+    Check(c&&c->ticket>oldB&&c!=a,"no reuse of poisoned identity or tickets");
+    requests.ResetAfterLockedClear();
+    auto* fresh=requests.Add(10,20,true);
+    Check(fresh&&fresh->ticket>oldB&&!requests.Ticket(oldA)&&!requests.Claimed(1000,2000),"Clear removes identities not ticket sequence");
+}
 int main(){
+    SameTargetRequests();
     CrossThreadSole();MultipleSole();ExactBeforeMembership();
     DispatchEpoch epoch;
     constexpr uint64_t owner=17,foreign=18;
