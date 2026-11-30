@@ -380,6 +380,7 @@ return UpdateFrame
     var spatialSource=File.ReadAllText("resolver-runtime/0-Engine/modules/GCETNativeLocationHost.lua");
     Check(ZeroEngineDemandSource.TryNativeLocationRegistrationDemand(spatialSource,out var locationDemand)&&locationDemand!=spatialSource,
         "actual native location registration demand admission");
+    Check(locationDemand.Contains("__gcetOwnLocationJob(self,job)",StringComparison.Ordinal), "existing native location job owns native lifetime");
     Check(ZeroEngineDemandSource.TryNativeLocationRegistrationDemand(locationDemand,out var locationRepeat)&&locationRepeat==locationDemand,
         "native location registration demand repeat");
     Check(ZeroEngineDemandSource.TryNativeLocationRegistrationDemand(locationDemand.Replace(
@@ -1647,6 +1648,7 @@ end)
     idlePsi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteIdle.lua");
     idlePsi.ArgumentList.Add(root);
     idlePsi.ArgumentList.Add(idleSchedulerPath);
+    idlePsi.ArgumentList.Add(Path.Combine(root,"spatial-location-demand.lua"));
     using (var idleProcess = Process.Start(idlePsi)!)
     {
         idleProcess.WaitForExit();

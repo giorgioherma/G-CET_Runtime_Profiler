@@ -588,7 +588,7 @@ local function __gcetCancelEmptyLocationJob(self)
   if ok and result~=false and self.job==job then self.job=nil end
 end
 """;
-    private const string EmptyNativeLocationJob="""
+    private const string PreviousEmptyNativeLocationJob="""
 -- G-CET native location registration demand v2
 local function __gcetCancelEmptyLocationJob(self)
   if self.__gcetLocationAttachDepth~=0 and self.__gcetLocationAttachDepth~=nil then return end
@@ -602,6 +602,20 @@ local function __gcetFinishLocationAttach(self)
   __gcetCancelEmptyLocationJob(self)
 end
 """;
+    private static string EmptyNativeLocationJob =>
+        NormalizeLf(PreviousEmptyNativeLocationJob).Replace("registration demand v2","registration demand v3",StringComparison.Ordinal)
+        + "\n" + """
+local function __gcetOwnLocationJob(self,job)
+  if type(job.OwnDemand)~="function" then return end
+  -- The timer drains an independent transition producer: pausing delivery
+  -- must NOT disarm anchors or drop history. Cancellation ends ownership.
+  pcall(job.OwnDemand,{Cancel=function()
+    if self.job~=job then return end
+    self.job=nil
+    if next(self.owners)~=nil or self.subscribed then self:shutdown() end
+  end})
+end
+""";
     // Release only a genuinely unowned job, never one still needed by an
     // outer registration when a native call synchronously reenters attach.
     internal static bool TryNativeLocationRegistrationDemand(string source,out string next)
@@ -611,9 +625,15 @@ end
         var helper=Newlines(source,EmptyNativeLocationJob+"\n\n");
         var legacy=Newlines(source,LegacyEmptyNativeLocationJob+"\n\n");
         var slot=Newlines(source,"-- G-CET native location registration insertion slot\n");
-        var helperCount=Count(candidate,helper)+Count(candidate,legacy);
+        var previous=Newlines(source,PreviousEmptyNativeLocationJob+"\n\n");
+        var helperCount=Count(candidate,helper)+Count(candidate,legacy)+Count(candidate,previous);
         if(helperCount>1||candidate.Contains(slot,StringComparison.Ordinal))return false;
-        if(helperCount==1)candidate=candidate.Replace(helper,slot,StringComparison.Ordinal).Replace(legacy,slot,StringComparison.Ordinal);
+        if(helperCount==1)candidate=candidate.Replace(helper,slot,StringComparison.Ordinal)
+            .Replace(legacy,slot,StringComparison.Ordinal).Replace(previous,slot,StringComparison.Ordinal);
+        const string ownJob="  __gcetOwnLocationJob(self,job)\n";
+        if(Count(NormalizeLf(candidate),ownJob)>0)
+            if(!ReplaceUnique(ref candidate,ownJob,""))return false;
+        if(candidate.Contains("__gcetOwnLocationJob",StringComparison.Ordinal))return false;
         const string cancel="__gcetCancelEmptyLocationJob(self)";
         const string finish="__gcetFinishLocationAttach(self)";
         const string begin="self.__gcetLocationAttachDepth=(self.__gcetLocationAttachDepth or 0)+1";
@@ -650,10 +670,16 @@ end
             var scope=scopes[0];
             var body=candidate.Substring(scope.Index,scope.Length);
             var cleanup=item.Item2;
+            var resultName=item.Item1=="attach"?"ok":"success";
+            var completion="  end)\n  if not "+resultName+" then";
+            const string transactionJob="  local registrationJob=self.job\n";
+            const string verifyJob="    assert(self.job==registrationJob)\n";
             // Normalize independently present old/new fragments within the
             // owning function only. No version pin or whole-file rewrite.
             foreach(var pair in new[]{
                 ("  "+begin+"\n",""),
+                (transactionJob,""),
+                (verifyJob+completion,completion),
                 ("  "+scheduled,"  "+schedule),
                 (cleanup+"\n    "+cancel+"\n    return false",cleanup+"\n    return false"),
                 (cleanup+"\n    "+finish+"\n    return false",cleanup+"\n    return false"),
@@ -665,6 +691,7 @@ end
             if(!HasCode(body,"  "+schedule)||
                !HasCode(body,cleanup+"\n    return false")||
                !HasCode(body,"  return true\nend")||
+               body.Contains("registrationJob",StringComparison.Ordinal)||
                body.Contains("__gcetLocationAttachDepth",StringComparison.Ordinal)||
                body.Contains("__gcetFinishLocationAttach",StringComparison.Ordinal)||
                body.Contains("__gcetCancelEmptyLocationJob",StringComparison.Ordinal))return false;
@@ -673,7 +700,8 @@ end
             // successful publication exits; additional custom exits stay stock.
             if(Regex.Matches(tail,@"\breturn\b").Count!=3||
                Count(tail,"self.owners[id]=")!=1||
-               !ReplaceUnique(ref body,"  "+schedule,"  "+begin+"\n  "+scheduled)||
+               !ReplaceUnique(ref body,"  "+schedule,"  "+begin+"\n  "+scheduled+"\n"+transactionJob.TrimEnd('\n'))||
+               !HasCode(body,completion)||!ReplaceUnique(ref body,completion,verifyJob+completion)||
                !ReplaceUnique(ref body,cleanup+"\n    return false",cleanup+"\n    "+finish+"\n    return false")||
                !ReplaceUnique(ref body,"  return true\nend","  "+finish+"\n  return true\nend"))return false;
             candidate=candidate.Remove(scope.Index,scope.Length).Insert(scope.Index,body);
@@ -685,6 +713,7 @@ end
            Count(candidate,"__gcetFinishLocationAttach")!=6||
            Count(candidate,"__gcetLocationAttachDepth")!=4||
            candidate.Contains("G-CET native location registration demand v",StringComparison.Ordinal))return false;
+        if(!ReplaceUnique(ref candidate,"  self.job=job\n","  self.job=job\n"+ownJob))return false;
         if(helperCount==1)candidate=candidate.Replace(slot,helper,StringComparison.Ordinal);
         else if(!ReplaceUnique(ref candidate,"function Host.new(engine)",EmptyNativeLocationJob+"\n\nfunction Host.new(engine)"))return false;
         next=candidate;return true;

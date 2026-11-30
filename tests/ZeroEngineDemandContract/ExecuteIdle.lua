@@ -119,3 +119,57 @@ assert(not failed.OwnDemand({SetActive=function()return false end,Cancel=functio
 assert(failed.IsActive() and log[#log]=="failed:cancel","native failure must retain Lua job")
 failed.Cancel()
 print("Canonical job-owned demand PASS: activation, cancellation, generation, one-shot and lifetime-only ownership")
+
+-- Actual emitted native location host + actual emitted Scheduler. Its
+-- native subscription lifetime follows the job, while the transition
+-- producer stays armed during a drain pause (history/wake obligation).
+do
+    local S=assert(loadfile(generated))()
+    local Host=assert(dofile(arg[3]))
+    local armed, removed, fallback, calls={},0,0,0
+    local host
+    local cancelDuringArm=false
+    Game={
+        GCETStaticReady=function()return true end,
+        GCETStaticOwnerCount=function(id)return 2 end,
+        GCETStaticOwnerAnchor=function(id,i)return id*10+i end,
+        GCETStaticArm=function(id,active)
+            calls=calls+1
+            armed[id]=active or nil
+            if active and cancelDuringArm then
+                cancelDuringArm=false
+                host.job.Cancel()
+            end
+            return true
+        end,
+        GCETStaticUnsubscribe=function()return true end,
+        GCETStaticRemoveAnchor=function()removed=removed+1;return true end
+    }
+    host=Host.new({Register=function()return {Schedule=S} end})
+    local cb=function()return true end
+    local fb=function()fallback=fallback+1;return true end
+    assert(host:attachCompiled(11,2,cb,cb,fb))
+    assert(armed[110] and armed[111] and S.GetInfo().activeJobs==1)
+    local job=host.job
+    local before=calls
+    job.Pause()
+    assert(armed[110] and armed[111] and calls==before)
+    job.Resume()
+    assert(calls==before,"drain resume must not rearm continuous producer")
+    job.Cancel()
+    assert(host.job==nil and next(host.owners)==nil and not next(armed) and removed==0)
+    assert(S.GetInfo().activeJobs==0)
+    job.Cancel()
+    assert(calls==before+2,"terminal release must be idempotent")
+    assert(host:attachCompiled(12,2,cb,cb,fb))
+    host:shutdown()
+    assert(not next(armed) and host.job==nil and S.GetInfo().activeJobs==0)
+    cancelDuringArm=true
+    assert(not host:attachCompiled(13,2,cb,cb,fb))
+    assert(not next(armed) and host.job==nil and next(host.owners)==nil and S.GetInfo().activeJobs==0,
+        "reentrant cancellation during native registration must rollback")
+    assert(host:attachCompiled(14,2,cb,cb,fb))
+    host:shutdown()
+    assert(not next(armed) and host.job==nil and S.GetInfo().activeJobs==0 and removed==0)
+end
+print("Actual native location host follows Scheduler ownership: preserved history, release, reentrant rollback and reattach PASS")
