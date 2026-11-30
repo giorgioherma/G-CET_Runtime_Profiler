@@ -2230,13 +2230,16 @@ end
     {
         next = source;
         if (source.Contains(IdleMarker, StringComparison.Ordinal))
-            return Count(source, "function Scheduler.HasPendingWork()") == 1 &&
+        {
+            if (!(Count(source, "function Scheduler.HasPendingWork()") == 1 &&
                 Count(source, "function Scheduler.TryIdleFrame(") == 1 &&
                 Count(source, "local function beginFrame(") == 1 &&
                 Count(source, "local function cancelJob(") == 1 &&
                 Count(source, "local function setJobActive(") == 1 &&
                 Count(source, "if job.active then activeJobs = activeJobs + 1 end") == 2 &&
-                Count(source, "cancelJob(job)") == 4;
+                Count(source, "cancelJob(job)") == 4)) return false;
+            return TryJobDemandOwnership(source,out next);
+        }
         if (source.Contains("Scheduler.TryIdleFrame", StringComparison.Ordinal) ||
             source.Contains("Scheduler.HasPendingWork", StringComparison.Ordinal) ||
             source.Contains("local activeJobs", StringComparison.Ordinal) ||
@@ -2369,8 +2372,83 @@ end
                 "                    cancelJob(job)") ||
             !ReplaceUnique(ref candidate, updateStart, updateShared))
             return false;
-        next = candidate;
-        return true;
+        return TryJobDemandOwnership(candidate,out next);
+    }
+
+    // Existing job records own explicitly associated native-demand lanes.
+    // No additional driver or cadence plan. A continuous event producer
+    // can bind lifetime only (Cancel without SetActive).
+    private const string JobDemandMarker="-- G-CET scheduler owned demand v1";
+    private const string JobDemandHelpers="""
+-- G-CET scheduler owned demand v1
+local ownedDemandJobs = {}
+local function releaseJobDemand(job)
+    local lane = job.__gcetOwnedDemand
+    if not lane then return end
+    job.__gcetOwnedDemand = nil
+    pcall(lane.Cancel)
+    ownedDemandJobs[lane] = nil
+end
+local function publishJobDemand(job)
+    local lane = job.__gcetOwnedDemand
+    if not lane or not lane.SetActive then return end
+    local active = job.active and not job.cancelled and
+        (not job.generationScoped or job.generation == generation)
+    if job.__gcetDemandActive == active then return end
+    job.__gcetDemandActive = active
+    local ok, result = pcall(lane.SetActive, active)
+    if not ok or result == false then releaseJobDemand(job) end
+end
+local function ownJobDemand(job, lane)
+    if job.cancelled or type(lane) ~= "table" or type(lane.Cancel) ~= "function" or
+        (lane.SetActive ~= nil and type(lane.SetActive) ~= "function") then return false end
+    if job.__gcetOwnedDemand == lane then return true end
+    if job.__gcetOwnedDemand or ownedDemandJobs[lane] then return false end
+    job.__gcetOwnedDemand = lane
+    job.__gcetDemandActive = nil
+    ownedDemandJobs[lane] = job
+    publishJobDemand(job)
+    return job.__gcetOwnedDemand == lane
+end
+""";
+    internal static bool TryJobDemandOwnership(string source,out string next)
+    {
+        next=source;
+        if(!source.Contains(IdleMarker,StringComparison.Ordinal))return false;
+        var candidate=source;
+        var helper=Newlines(source,JobDemandHelpers+"\n");
+        if(Count(candidate,helper)>1)return false;
+        if(Count(candidate,helper)==1)candidate=candidate.Replace(helper,"",StringComparison.Ordinal);
+        else if(candidate.Contains(JobDemandMarker,StringComparison.Ordinal))return false;
+        const string activeStock="    activeJobs = activeJobs + (value and 1 or -1)\nend";
+        const string activeOwned="    activeJobs = activeJobs + (value and 1 or -1)\n    publishJobDemand(job)\nend";
+        const string cancelStock="    setJobActive(job, false)\n    job.cancelled = true\n    pendingCleanup = true\nend";
+        const string cancelOwned="    job.cancelled = true\n    local lane = job.__gcetOwnedDemand\n    if lane then job.__gcetOwnedDemand = nil end\n    setJobActive(job, false)\n    pendingCleanup = true\n    if lane then\n        pcall(lane.Cancel)\n        ownedDemandJobs[lane] = nil\n    end\nend";
+        const string handleStock="    function handle.IsActive() return job.active and not job.cancelled end\n    return handle";
+        const string handleOwned="    function handle.IsActive() return job.active and not job.cancelled end\n    function handle.OwnDemand(lane) return ownJobDemand(job, lane) end\n    return handle";
+        const string genStock="function Scheduler.SetGeneration(value)\n    generation = value or (generation + 1)\nend";
+        const string genOwned="function Scheduler.SetGeneration(value)\n    generation = value or (generation + 1)\n    -- Cold generation mutation; preserve original job retirement.\n    local snapshot = {}\n    for _, job in pairs(ownedDemandJobs) do snapshot[#snapshot+1] = job end\n    for _, job in ipairs(snapshot) do publishJobDemand(job) end\nend";
+        var fragments=new[]{(activeStock,activeOwned),(cancelStock,cancelOwned),(handleStock,handleOwned),(genStock,genOwned)};
+        foreach(var (stock,owned) in fragments)
+        {
+            if(Count(NormalizeLf(candidate),owned)>0&&!ReplaceUnique(ref candidate,owned,stock))return false;
+        }
+        if(candidate.Contains("__gcetOwnedDemand",StringComparison.Ordinal)||
+           candidate.Contains("ownedDemandJobs",StringComparison.Ordinal)||
+           candidate.Contains("handle.OwnDemand",StringComparison.Ordinal)||
+           candidate.Contains("publishJobDemand",StringComparison.Ordinal)||
+           candidate.Contains("ownJobDemand",StringComparison.Ordinal)||
+           candidate.Contains("releaseJobDemand",StringComparison.Ordinal))return false;
+        var code=WithoutLuaTrivia(candidate);
+        if(Regex.Matches(code,@"\.\s*active\s*=(?!=)").Count!=1||
+           Regex.Matches(code,@"\.\s*cancelled\s*=(?!=)").Count!=1||
+           Count(code,"local function setJobActive(job, value)")!=1||
+           Count(code,"local function cancelJob(job)")!=1||
+           Count(code,"return makeHandle(job)")!=2)return false;
+        if(!BeforeLine(ref candidate,"local function setJobActive(job, value)",JobDemandHelpers))return false;
+        foreach(var (stock,owned) in fragments)
+            if(!ReplaceUnique(ref candidate,stock,owned))return false;
+        next=candidate;return true;
     }
 
     internal static bool TryIdleHost(string source, out string next)

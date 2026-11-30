@@ -980,6 +980,14 @@ return Engine
         customizedIdle.EndsWith("\r\n-- custom trailer"), "compatible custom host preservation");
     Check(ZeroEngineDemandSource.TryIdleScheduler(idleScheduler, out var idleRepeat) &&
         idleRepeat == idleScheduler, "idle scheduler idempotence");
+    Check(idleScheduler.Contains("function handle.OwnDemand(lane)",StringComparison.Ordinal),
+        "scheduler must own actual native demand handle");
+    var partialOwner=idleScheduler.Replace("    function handle.OwnDemand(lane) return ownJobDemand(job, lane) end"+(idleScheduler.Contains("\r\n")?"\r\n":"\n"),"",StringComparison.Ordinal);
+    Check(partialOwner!=idleScheduler&&ZeroEngineDemandSource.TryIdleScheduler(partialOwner,out var completedOwner)&&completedOwner==idleScheduler,
+        "missing demand ownership fragment must complete");
+    var unknownOwner=idleScheduler.Replace("job.__gcetDemandActive = active","job.__gcetDemandActive = not active",StringComparison.Ordinal);
+    Check(unknownOwner!=idleScheduler&&!ZeroEngineDemandSource.TryIdleScheduler(unknownOwner,out _),
+        "unknown native ownership helper drift must refuse");
     Check(ZeroEngineDemandSource.TryIdleHost(idleHost, out var idleHostRepeat) &&
         idleHostRepeat == idleHost, "idle host idempotence");
     Check(!ZeroEngineDemandSource.TryIdleScheduler(scheduler.Replace(

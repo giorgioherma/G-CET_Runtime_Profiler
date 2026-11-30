@@ -77,3 +77,45 @@ assert(mixed==old and mixedCounts.player==oldCounts.player,"older controller fal
 local mixed2,mixed2Counts=simulate(generated,root.."/idle-host-original.lua")
 assert(mixed2==old and mixed2Counts.player==oldCounts.player,"older host fallback changed")
 print("Canonical scheduler idle context PASS; original contexts "..oldCounts.player..", generated "..newCounts.player.."; matched all timing and profiler scopes")
+
+-- Test actual emitted job lifecycle; the native lane uses the existing
+-- SetActive/Cancel contract, not a per-tick publisher.
+local S=assert(loadfile(generated))()
+local log={}
+local function lane(name)
+    return {
+        SetActive=function(value)log[#log+1]=name..":"..tostring(value) end,
+        Cancel=function()log[#log+1]=name..":cancel" end
+    }
+end
+local a,b=S.EveryFrames(3,{active=false,spread=false},function()end),
+    S.Every(0.25,{clock="real",spread=false},function()end)
+local A,B=lane("A"),lane("B")
+assert(a.OwnDemand(A) and a.OwnDemand(A) and not b.OwnDemand(A))
+assert(b.OwnDemand(B))
+assert(table.concat(log,",")=="A:false,B:true")
+a.Resume();a.Resume();b.Pause();b.Pause()
+local before=#log
+for i=1,8 do S.Update({frame=i,dt=.125,realDt=.125,playing=true,generation=0}) end
+assert(#log==before,"native demand must not publish per job tick")
+a.Cancel();a.Cancel();b.Resume();b.Cancel()
+assert(table.concat(log,",")=="A:false,B:true,A:true,B:false,A:cancel,B:true,B:cancel")
+local c=S.EveryFrames(1,{generationScoped=true},function()error("stale job executed")end)
+assert(c.OwnDemand(lane("C")))
+S.SetGeneration(1)
+assert(log[#log]=="C:false","stale generation native demand must sleep immediately")
+S.Update({frame=9,dt=.125,playing=true,generation=1})
+assert(log[#log]=="C:cancel")
+local once=S.NextTick(function()end)
+assert(once.OwnDemand(lane("once")))
+S.Update({frame=10,dt=.125,playing=true,generation=1})
+assert(log[#log]=="once:cancel","one-shot completion releases owner")
+local keep=S.EveryFrame(function()end)
+assert(keep.OwnDemand({Cancel=function()log[#log+1]="history:cancel"end}))
+keep.Pause();keep.Resume();assert(log[#log]=="once:cancel")
+keep.Cancel();assert(log[#log]=="history:cancel","continuous demand lifetime only")
+local failed=S.EveryFrame(function()end)
+assert(not failed.OwnDemand({SetActive=function()return false end,Cancel=function()log[#log+1]="failed:cancel"end}))
+assert(failed.IsActive() and log[#log]=="failed:cancel","native failure must retain Lua job")
+failed.Cancel()
+print("Canonical job-owned demand PASS: activation, cancellation, generation, one-shot and lifetime-only ownership")
