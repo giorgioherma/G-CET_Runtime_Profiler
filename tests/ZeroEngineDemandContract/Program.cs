@@ -1025,6 +1025,14 @@ return Router
     // disconnected invocation of one helper on a fixture.
     var observerUpgradeHost=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.InitPath]);
     var observerUpgradeRouter=Encoding.UTF8.GetString(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]);
+    var ticketHelper=ObserverLf(ZeroEngineObserverDemandSource.TicketSchedulerHelper);
+    var ticketBuild=ObserverFramework(observerUpgradeHost,observerUpgradeRouter,
+        currentLf.Replace(currentHelper,ticketHelper,StringComparison.Ordinal));
+    Check(ZeroEngineObserverDemandSource.TryStage(ref ticketBuild,true,out var ticketIntegrated)==1&&ticketIntegrated&&
+        ObserverLf(Encoding.UTF8.GetString(ticketBuild.Files[ZeroEngineDemandSource.SchedulerPath]))==currentLf&&
+        ticketBuild.Files[ZeroEngineDemandSource.InitPath].SequenceEqual(observerGenerated[ZeroEngineDemandSource.InitPath])&&
+        ticketBuild.Files[ZeroEngineObserverDemandSource.RouterPath].SequenceEqual(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]),
+        "ticket-scoped helper upgraded to phase-aware transport in one composed generation");
     var targetedHelper=ObserverLf(ZeroEngineObserverDemandSource.TargetSchedulerHelper);
     var targetedBuild=ObserverFramework(observerUpgradeHost,observerUpgradeRouter,
         currentLf.Replace(currentHelper,targetedHelper,StringComparison.Ordinal));

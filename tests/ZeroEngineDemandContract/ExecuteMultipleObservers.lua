@@ -55,9 +55,9 @@ local function tick(n)
         S.Update({frame=frame,now=frame/60,dt=1/60,realDt=1/60,playing=true,generation=0,inMenu=false})
     end
 end
-local function lane(c,m)
+local function lane(c,m,phase)
     local entry
-    local l=S.Demand.OwnObserver(c,m,function(fn)entry=fn end,schedule)
+    local l=S.Demand.OwnObserver(c,m,function(fn)entry=fn end,schedule,phase)
     return l,function()if entry then entry() end end,function()return entry~=nil end
 end
 local a,fireA,entryA=lane("Example","First")
@@ -138,3 +138,34 @@ local partial,_,partialEntry=lane("Shared","Partial")
 partial.SetActive(false);tick()
 assert(not partialEntry() and sequence==3,"partial ticket ABI refuses safely")
 print("Generated same-target ticket prepare/bind/wake/sleep/cancel and partial ABI PASS")
+
+-- An After lane cannot be silently transported as a Before lane on #127.
+local afterOld,_,afterOldEntry=lane("Shared","Same","after")
+afterOld.SetActive(false);tick()
+assert(not afterOldEntry() and sequence==3,"old ABI keeps After stock")
+Game.GCETObserverCancelLane=function(ticket)
+    local e=tickets[ticket]
+    if not e or e.handle then return false end
+    tickets[ticket]=nil;return true
+end
+Game.GCETObserverPrepareAfterLane=function(c,m)
+    sequence=sequence+1;tickets[sequence]={key=key(c,m),phase="after"}
+    return sequence
+end
+local beforeLane,fireBefore,entryBefore=lane("Shared","Phases")
+local afterLane,fireAfter,entryAfter=lane("Shared","Phases","after")
+beforeLane.SetActive(false);afterLane.SetActive(false);tick()
+assert(sequence==5 and entryBefore() and entryAfter() and not tickets[4].phase and tickets[5].phase=="after",
+    "same-target Before and After prepared with distinct phase API")
+fireBefore();fireAfter()
+local hbefore,hafter=tickets[4].handle,tickets[5].handle
+assert(hbefore~=hafter and not handles[hbefore].active and not handles[hafter].active,"both phases asleep")
+local function originalFunction() afterLane.SetActive(true) end
+originalFunction()
+assert(not handles[hbefore].active and handles[hafter].active,"original function wakes After only")
+afterLane.SetActive(false);assert(not handles[hafter].active,"After sleeps again")
+beforeLane.Cancel();assert(not handles[hbefore] and handles[hafter],"Before release independent")
+afterLane.Cancel();assert(not handles[hafter] and count.retire==0,"After release independent")
+assert(S.Demand.OwnObserver("Shared","Phases",function() error("unknown phase admitted") end,schedule,"override")==nil,
+    "unsupported phase remains stock")
+print("Generated phase-aware After transport and original-function wake PASS")
