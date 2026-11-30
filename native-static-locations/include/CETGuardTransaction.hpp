@@ -149,12 +149,16 @@ public:
 class GuardArena {
     uint8_t* base_=nullptr;
     DWORD64 tableBase_=0;
-    static constexpr size_t Bytes=8192,CodeBytes=4096;
+public:
+    static constexpr size_t GateStride=32768,CodeBytes=2*GateStride+4096;
+    static constexpr size_t DataBytes=8192,Bytes=CodeBytes+DataBytes;
+    static constexpr size_t DiscoveryOffset=CodeBytes+6144;
+private:
     struct NativeData {
         cet_dispatch::DispatchEpoch epoch;
-        cet_dispatch::ObserverBinding binding{epoch};
+        cet_dispatch::LiveObserverBinding binding{epoch};
     };
-    static_assert(sizeof(NativeData)<=1024,"observer discovery storage overlap");
+    static_assert(sizeof(NativeData)<=6144,"observer discovery storage overlap");
     NativeData* data_=nullptr;
     std::array<RUNTIME_FUNCTION,4> functions_{};
     std::array<cet_dispatch::PersonalityMap,3> maps_{};
@@ -176,7 +180,7 @@ public:
     }
     uint8_t* Base()const noexcept{return base_;}
     cet_dispatch::DispatchEpoch& Epoch()noexcept{return data_->epoch;}
-    cet_dispatch::ObserverBinding& Binding()noexcept{return data_->binding;}
+    cet_dispatch::LiveObserverBinding& Binding()noexcept{return data_->binding;}
     const auto& Entries()const noexcept{return functions_;}
     bool Registered()const noexcept{return registered_;}
     bool MustRetain()const noexcept{return registered_||uncertain_;}

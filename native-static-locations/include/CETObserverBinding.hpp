@@ -118,81 +118,117 @@ private:
     std::atomic<uint64_t> clearDepth_{0};
 };
 
-// One existing sole-Before binding, now independent of the preparation
-// thread. Only an exact, source-owned callback under CET's shared lock
-// may bind. Control operations serialize cold mutations; dispatch never
-// takes this mutex. Identity is written once and never recycled within
-// the attachment, including across Clear. A changed identity fails open.
-// A nonzero sleeping handle is the sole release-published authorization;
-// readers acquire it before inspecting immutable identity and recheck it
-// after all live membership/epoch tests. A wake/release revokes it first.
-// In-flight dispatch already admitted before a concurrent wake is not
-// retroactively restarted, just as a callback already entered is not.
-class ObserverBinding {
+// Same sole-Before identity and cross-thread publication contract, now
+// independently indexed per target. One cold writer lock; dispatch never
+// acquires it. Direct-map collisions refuse only the incoming binding.
+// Identity is immutable until a proven CET exclusive Clear boundary.
+// Every sleep bit is a hint; the selected record, epoch, live membership
+// and final sleeping handle are still independently verified.
+template<size_t Count>
+class ObserverBindingTable {
+    static_assert(Count>=1&&Count<=64&&(Count&(Count-1))==0);
 public:
     using Handle=uint64_t;
     using Thread=uint64_t;
-    struct GuardState {
+    struct Entry {
         std::atomic<Handle> sleeping{0};
         std::atomic<DispatchEpoch::Token> token{0};
         SoleBeforeIdentity identity{};
     };
+    struct GuardState {
+        static constexpr size_t Capacity=Count;
+        std::atomic<uint64_t> mask{0};
+        std::array<Entry,Count> slots{};
+    };
     static_assert(std::atomic<Handle>::is_always_lock_free);
-    const GuardState& Guard() const noexcept {return state_;}
-    explicit ObserverBinding(const DispatchEpoch& epoch) noexcept:epoch_(epoch){}
-    ObserverBinding(const ObserverBinding&)=delete;
-    ObserverBinding& operator=(const ObserverBinding&)=delete;
-
-    // Thread is the actual invoking thread, not an ownership credential.
-    // Caller proves exact TLS ExecuteChain scope and current CET lock.
-    Handle Bind(Thread thread,DispatchEpoch::Token token,SoleBeforeIdentity identity) noexcept {
+    static constexpr size_t Index(uintptr_t chain) noexcept {
+        return ((chain>>4)^(chain>>12))&(Count-1);
+    }
+    const GuardState& Guard() const noexcept{return state_;}
+    explicit ObserverBindingTable(const DispatchEpoch& epoch)noexcept:epoch_(epoch){}
+    ObserverBindingTable(const ObserverBindingTable&)=delete;
+    ObserverBindingTable& operator=(const ObserverBindingTable&)=delete;
+    Handle Bind(Thread thread,DispatchEpoch::Token token,SoleBeforeIdentity identity)noexcept {
         if(!thread||!identity||!epoch_.Matches(token))return 0;
         std::lock_guard lock(control_);
         if(!epoch_.Matches(token))return 0;
-        if(state_.identity&&state_.identity!=identity)return 0;
-        if(handle_&&epoch_.Matches(state_.token.load(std::memory_order_relaxed)))
-            return handle_;
-        if(next_==std::numeric_limits<Handle>::max())return 0;
-        state_.sleeping.store(0,std::memory_order_release);
-        if(!state_.identity)state_.identity=identity;
-        state_.token.store(token,std::memory_order_relaxed);
-        handle_=++next_;
-        return handle_;
+        const auto slot=Index(identity.chain);
+        auto& e=state_.slots[slot];
+        if(e.identity&&e.identity!=identity)return 0;
+        if(Valid(handles_[slot],slot))return handles_[slot];
+        if(next_>=static_cast<uint64_t>(INT32_MAX)/Count-1)return 0;
+        Revoke(slot);
+        if(!e.identity)e.identity=identity;
+        e.token.store(token,std::memory_order_relaxed);
+        handles_[slot]=next_++*Count+slot+1;
+        // Preserve existing first-handle ABI (positive Int32 only).
+        return handles_[slot];
     }
-    bool HasLiveBinding() const noexcept {
+    bool HasLiveBinding()const noexcept{
         std::lock_guard lock(control_);
-        return Valid(handle_);
+        for(size_t i=0;i<Count;++i)if(Valid(handles_[i],i))return true;
+        return false;
     }
-    bool SetDemand(Thread thread,Handle handle,bool active) noexcept {
-        if(!thread)return false;
+    bool SetDemand(Thread thread,Handle handle,bool active)noexcept{
+        if(!thread||!handle)return false;
         std::lock_guard lock(control_);
-        if(!Valid(handle))return false;
-        state_.sleeping.store(active?0:handle,std::memory_order_release);
+        const auto slot=Slot(handle);
+        if(!Valid(handle,slot))return false;
+        if(active)Revoke(slot);
+        else{
+            state_.slots[slot].sleeping.store(handle,std::memory_order_release);
+            state_.mask.fetch_or(Bit(slot),std::memory_order_release);
+        }
         return true;
     }
-    bool Release(Thread thread,Handle handle) noexcept {
-        if(!thread)return false;
+    bool Release(Thread thread,Handle handle)noexcept{
+        if(!thread||!handle)return false;
         std::lock_guard lock(control_);
-        if(!Valid(handle))return false;
-        state_.sleeping.store(0,std::memory_order_release);
-        handle_=0;
-        return true;
+        const auto slot=Slot(handle);
+        if(!Valid(handle,slot))return false;
+        Revoke(slot);handles_[slot]=0;return true;
     }
-    bool CanBypass(Thread thread,SoleBeforeIdentity actual) const noexcept {
-        if(!thread||!actual||!state_.sleeping.load(std::memory_order_acquire))return false;
-        return actual==state_.identity&&
-            epoch_.Matches(state_.token.load(std::memory_order_acquire))&&
-            state_.sleeping.load(std::memory_order_acquire)!=0;
+    bool CanBypass(Thread thread,SoleBeforeIdentity actual)const noexcept{
+        if(!thread||!actual)return false;
+        const auto slot=Index(actual.chain);
+        if(!(state_.mask.load(std::memory_order_acquire)&Bit(slot)))return false;
+        const auto& e=state_.slots[slot];
+        const auto sleeping=e.sleeping.load(std::memory_order_acquire);
+        return sleeping&&epoch_.Matches(e.token.load(std::memory_order_acquire))&&
+            actual==e.identity&&e.sleeping.load(std::memory_order_acquire)==sleeping;
+    }
+    // ONLY under the existing CET exclusive lock after locked Clear. All
+    // original shared dispatch readers have drained. No slot recycling on
+    // ordinary release, pointer drift, or while a dispatch can read identity.
+    void ResetAfterLockedClear()noexcept{
+        std::lock_guard lock(control_);
+        state_.mask.store(0,std::memory_order_release);
+        for(size_t i=0;i<Count;++i){
+            auto& e=state_.slots[i];
+            e.sleeping.store(0,std::memory_order_release);
+            e.token.store(0,std::memory_order_relaxed);
+            e.identity={};handles_[i]=0;
+        }
+        // next_ remains monotonic across Clear and release.
     }
 private:
-    bool Valid(Handle handle) const noexcept {
-        return handle&&handle==handle_&&epoch_.Matches(state_.token.load(std::memory_order_relaxed));
+    static constexpr uint64_t Bit(size_t i)noexcept{return uint64_t{1}<<i;}
+    static constexpr size_t Slot(Handle h)noexcept{return (h-1)&(Count-1);}
+    bool Valid(Handle h,size_t slot)const noexcept{
+        return h&&h==handles_[slot]&&epoch_.Matches(state_.slots[slot].token.load(std::memory_order_relaxed));
+    }
+    void Revoke(size_t slot)noexcept{
+        state_.slots[slot].sleeping.store(0,std::memory_order_release);
+        state_.mask.fetch_and(~Bit(slot),std::memory_order_release);
     }
     const DispatchEpoch& epoch_;
     GuardState state_{};
     mutable std::mutex control_;
-    Handle handle_=0,next_=0;
+    std::array<Handle,Count> handles_{};
+    Handle next_=0;
 };
+using ObserverBinding=ObserverBindingTable<1>;
+using LiveObserverBinding=ObserverBindingTable<64>;
 
  // Generic individual-context mirror. Experimental until the live
  // registration/slot identity and authoritative mutation boundary are proven.

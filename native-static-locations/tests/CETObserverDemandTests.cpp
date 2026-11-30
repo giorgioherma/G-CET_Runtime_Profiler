@@ -55,8 +55,32 @@ static void CrossThreadSole(){
     auto again=binding.Bind(2,epoch.Current(),id);
     Check(again&&again!=next&&!binding.CanBypass(1,id),"same identity rebind starts active");
 }
+static void MultipleSole(){
+    DispatchEpoch epoch;LiveObserverBinding m(epoch);
+    SoleBeforeIdentity a{0x1000,0x2000,0x3000,0x4000,0x5000};
+    auto b=a;b.chain+=16;b.context+=8;b.storage+=8;
+    auto collision=a;collision.chain+=0x400;collision.context+=16;
+    Check(LiveObserverBinding::Index(a.chain)!=LiveObserverBinding::Index(b.chain),"distinct fixture slots");
+    Check(LiveObserverBinding::Index(a.chain)==LiveObserverBinding::Index(collision.chain),"fixture collision");
+    const auto ha=m.Bind(1,epoch.Current(),a),hb=m.Bind(2,epoch.Current(),b);
+    Check(ha&&hb&&ha!=hb,"independent handles");
+    Check(!m.Bind(3,epoch.Current(),collision),"collision refuses only incoming identity");
+    Check(m.SetDemand(1,ha,false)&&m.SetDemand(2,hb,false),"both sleep");
+    Check(m.CanBypass(3,a)&&m.CanBypass(4,b)&&!m.CanBypass(3,collision),"exact independent identity");
+    std::thread wake([&]{Check(m.SetDemand(4,ha,true),"cross-thread wake A");});wake.join();
+    Check(!m.CanBypass(3,a)&&m.CanBypass(3,b),"wake A leaves B asleep");
+    Check(m.Release(2,ha)&&!m.SetDemand(1,ha,false)&&m.CanBypass(3,b),"stale A leaves B asleep");
+    epoch.Disable();
+    Check(!m.CanBypass(3,b),"Clear disables all old records");
+    // No readers in fixture: mirrors actual exclusive CET lease.
+    m.ResetAfterLockedClear();
+    Check(epoch.CompleteLockedClear(),"complete locked Clear");
+    auto hc=m.Bind(1,epoch.Current(),collision);
+    Check(hc&&hc!=ha&&hc!=hb&&m.SetDemand(2,hc,false),"slot safely reused after locked Clear");
+    Check(!m.SetDemand(2,ha,true)&&!m.Release(2,hb)&&m.CanBypass(3,collision),"stale handles cannot affect new identity");
+}
 int main(){
-    CrossThreadSole();
+    CrossThreadSole();MultipleSole();
     DispatchEpoch epoch;
     constexpr uint64_t owner=17,foreign=18;
     constexpr uintptr_t chain=0x1000;

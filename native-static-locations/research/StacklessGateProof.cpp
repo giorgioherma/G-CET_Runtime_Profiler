@@ -32,12 +32,12 @@ struct Chain {
     }
 };
 struct Arena {
-    uint8_t* p=static_cast<uint8_t*>(VirtualAlloc(nullptr,8192,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    uint8_t* p=static_cast<uint8_t*>(VirtualAlloc(nullptr,GuardArena::Bytes,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     ~Arena(){if(p)VirtualFree(p,0,MEM_RELEASE);}
 };
 struct Data {
     DispatchEpoch epoch;
-    ObserverBinding binding{epoch};
+    LiveObserverBinding binding{epoch};
 };
 using Run=int(*)(const void*);
 // Executable Windows x64 fixture for the individual loop. The original
@@ -169,14 +169,14 @@ int main(){
     IndividualLoop();
     Check(__readgsqword(0x48)==GetCurrentThreadId(),"TEB owner thread identity");
     Arena a;Check(a.p!=nullptr,"allocate research gate arena");
-    auto* d=new(a.p+4096) Data;
+    auto* d=new(a.p+GuardArena::CodeBytes) Data;
     // Fixture prologue: push preserved chain register; mov r14/r15,rcx;
     // jmp island. Active successor tests the original cmp flags (ZF=1).
     // Empty successor overwrites flags as in CET and returns 2.
     Run runs[2]{};
     for(int i=0;i<2;++i){
         bool r15=i==1;
-        auto* entry=a.p+i*1024;
+        auto* entry=a.p+i*GuardArena::GateStride;
         uint8_t prologue[]={0x41,r15?uint8_t{0x57}:uint8_t{0x56},
                             0x49,0x89,r15?uint8_t{0xcf}:uint8_t{0xce},
                             0xe9,0,0,0,0};
@@ -188,13 +188,13 @@ int main(){
         std::memcpy(entry+32,active,sizeof(active));std::memcpy(entry+64,empty,sizeof(empty));
         StacklessGate gate(reinterpret_cast<uintptr_t>(entry+128),r15,d->binding.Guard(),d->epoch,
             reinterpret_cast<uintptr_t>(entry+32),reinterpret_cast<uintptr_t>(entry+64));
-        Check(gate.Code().size()<896,"gate fixture overflow");
+        Check(gate.Code().size()<GuardArena::GateStride-128,"gate fixture overflow");
         std::memcpy(entry+128,gate.Code().data(),gate.Code().size());
         std::cout<<"Stackless gate "<<(r15?"r15":"r14")<<" bytes="<<gate.Code().size()<<"\n";
         runs[i]=reinterpret_cast<Run>(entry);
     }
-    DWORD old=0;Check(VirtualProtect(a.p,4096,PAGE_EXECUTE_READ,&old)!=0,"W^X code page");
-    Check(FlushInstructionCache(GetCurrentProcess(),a.p,4096)!=0,"flush fixture");
+    DWORD old=0;Check(VirtualProtect(a.p,GuardArena::CodeBytes,PAGE_EXECUTE_READ,&old)!=0,"W^X code page");
+    Check(FlushInstructionCache(GetCurrentProcess(),a.p,GuardArena::CodeBytes)!=0,"flush fixture");
     alignas(8) Chain f;alignas(8) Chain foreign;
     const auto thread=GetCurrentThreadId();
     auto verify=[&](Chain& chain,int expected,const char* reason){
@@ -207,6 +207,18 @@ int main(){
     Check(handle!=0,"bind");verify(f,1,"new binding starts active");
     Check(d->binding.SetDemand(thread,handle,false),"sleep");
     verify(f,2,"dormant bypass");verify(foreign,1,"unmanaged chain");
+    std::array<Chain,128> extra{};
+    Chain* second=nullptr;
+    for(auto& x:extra)if(LiveObserverBinding::Index(x.Identity().chain)!=LiveObserverBinding::Index(id.chain)){second=&x;break;}
+    Check(second!=nullptr,"distinct second actual gate bucket");
+    const auto secondHandle=d->binding.Bind(thread,d->epoch.Current(),second->Identity());
+    Check(secondHandle&&secondHandle!=handle&&d->binding.SetDemand(thread,secondHandle,false),"independent second target");
+    verify(*second,2,"second dormant target");
+    Check(d->binding.SetDemand(thread,handle,true),"wake only first target");
+    verify(f,1,"first active");verify(*second,2,"second still asleep");
+    Check(d->binding.SetDemand(thread,handle,false),"sleep first again");
+    Check(d->binding.Release(thread,secondHandle),"release only second");
+    verify(*second,1,"released second stock");verify(f,2,"first unaffected");
     f.bytes[113]=std::byte{1};verify(f,1,"GC obligation");f.bytes[113]=std::byte{0};
     f.Word(32,id.storage+16);f.Word(40,id.storage+16);verify(f,1,"mixed Before");
     f.Word(32,id.storage+8);f.Word(40,id.storage+8);

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cstdio>
 #include <exception>
+#include <mutex>
 
 namespace gcet::cet_dispatch {
 namespace {
@@ -22,13 +23,16 @@ struct ModuleRef {
     HMODULE h=nullptr;
     ~ModuleRef(){if(h)FreeLibrary(h);}
 };
-struct Discovery {std::atomic<uint8_t> armed{0};uint64_t fullName=0;};
+struct Discovery {std::atomic<uint8_t> armed{0};std::atomic<uint64_t> names{0};};
+struct Request {uintptr_t parent=0;uint64_t name=0;int32_t handle=0;};
+static_assert(sizeof(Discovery)<=GuardArena::Bytes-GuardArena::DiscoveryOffset);
 static_assert(sizeof(std::atomic<uint8_t>)==1&&std::atomic<uint8_t>::is_always_lock_free);
 struct Session {
     ModuleRef cet,self;
     const DispatchImageLayout* layout=nullptr;
-    uintptr_t root=0,parent=0;
-    uint64_t fullName=0;
+    uintptr_t root=0;
+    std::mutex requestsLock;
+    std::array<Request,64> requests{};
     void* mutex=nullptr;
     ExecuteFn execute=nullptr;
     std::unique_ptr<GuardArena> arena;
@@ -69,12 +73,31 @@ bool Root(Session& s) noexcept {
     return s.layout&&InspectOwnerSnapshot(s.cet.h,s.layout->kind)==OwnerStatus::ReadySnapshot&&
            Read(base+s.layout->rootSlot,value)&&value==s.root;
 }
-bool Target(Session& s,const SoleBeforeIdentity& id)noexcept {
+bool Target(Session& s,const SoleBeforeIdentity& id,uintptr_t& parent,uint64_t& name)noexcept {
     if(!id||id.scripting!=s.root+OwnerLayout::ScriptingOffset)return false;
-    uintptr_t parent=0;uint64_t name=0;
-    // Pinned RED4ext SDK CBaseFunction::fullName +8 and class parent +0xb0.
-    return Read(id.trampoline+8,name)&&Read(id.trampoline+0xb0,parent)&&
-           parent==s.parent&&name==s.fullName;
+    return Read(id.trampoline+8,name)&&Read(id.trampoline+0xb0,parent)&&parent&&name;
+}
+// All request operations are cold and serialized; never hold this lock
+// across original CET execution or an exclusive CET lease acquisition.
+Request* Find(Session& s,uintptr_t parent,uint64_t name)noexcept{
+    for(auto& r:s.requests)if(r.parent==parent&&r.name==name)return &r;
+    return nullptr;
+}
+void RefreshDiscovery(Session& s)noexcept{
+    uint64_t mask=0;
+    if(s.arena->Epoch().Current()&&!s.retiring&&!closed){
+        for(const auto& r:s.requests)if(r.parent&&!r.handle)mask|=uint64_t{1}<<(r.name&63);
+    }
+    s.discovery->names.store(mask,std::memory_order_release);
+    s.discovery->armed.store(mask?1:0,std::memory_order_release);
+}
+bool AddRequest(Session& s,uintptr_t parent,uint64_t name)noexcept{
+    std::lock_guard lock(s.requestsLock);
+    if(s.retiring||closed||!s.arena->Epoch().Current()||Find(s,parent,name))return false;
+    for(auto& r:s.requests)if(!r.parent){
+        r={parent,name,0};RefreshDiscovery(s);return true;
+    }
+    return false;
 }
 SoleBeforeIdentity Chain(const void* chain)noexcept {
     std::array<std::byte,CompiledChainView::Size> bytes{};
@@ -98,10 +121,15 @@ bool ExecuteScope(const void* chain,void* lock,void* context,void* args,void* re
         discoveryStatus="chain not sole Before (or GC/layout refused)";
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     }
-    if(!Target(*s,id)){
+    uintptr_t parent=0;uint64_t name=0;
+    if(!Target(*s,id,parent,name)){
         discoveryStatus="target RTTI or scripting identity mismatch";
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     }
+    bool pending=false;
+    {std::lock_guard requests(s->requestsLock);
+     auto* r=Find(*s,parent,name);pending=r&&!r->handle&&s->arena->Epoch().Current();}
+    if(!pending)return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     discoveryStatus="exact sole Before scope entered";
     const void* previous=currentChain;
     s->scopes.fetch_add(1,std::memory_order_acq_rel);
@@ -136,7 +164,7 @@ std::unique_ptr<GuardArena> NearArena(uintptr_t base,uint32_t imageSize){
         if(VirtualQuery(reinterpret_cast<void*>(at),&mbi,sizeof(mbi))!=sizeof(mbi))return {};
         const auto end=reinterpret_cast<uintptr_t>(mbi.BaseAddress)+mbi.RegionSize;
         if(end<=at)return {};
-        if(mbi.State==MEM_FREE&&end-at>=8192){
+        if(mbi.State==MEM_FREE&&end-at>=GuardArena::Bytes){
             auto a=std::make_unique<GuardArena>(reinterpret_cast<void*>(at),base);
             if(a->Base())return a;
         }
@@ -187,22 +215,22 @@ bool PrepareCode(Session& s){
     const auto& layout=*s.layout;
     s.arena=NearArena(base,layout.imageSize);if(!s.arena)return false;
     auto* p=s.arena->Base();const auto address=reinterpret_cast<uintptr_t>(p);
-    s.discovery=new(p+4096+1024) Discovery;
-    s.discovery->fullName=s.fullName;
+    s.discovery=new(p+GuardArena::DiscoveryOffset) Discovery;
     std::array<RUNTIME_FUNCTION,4> functions{};
     std::array<GuardEdit,5> edits{};
-    constexpr uint32_t BridgeThunk=3328,CallThunk=3072,ClearIsland=2048,ClearInfo=2816;
+    constexpr uint32_t Tail=2*GuardArena::GateStride;
+    constexpr uint32_t BridgeThunk=Tail+1280,CallThunk=Tail+1024,ClearIsland=Tail,ClearInfo=Tail+768;
     AbsoluteTail(p+BridgeThunk,reinterpret_cast<uintptr_t>(&Bridge));
     EmitDiscoveryTail(p+CallThunk,reinterpret_cast<uintptr_t>(&s.discovery->armed),
-                      reinterpret_cast<uintptr_t>(&s.discovery->fullName),
+                      reinterpret_cast<uintptr_t>(&s.discovery->names),
                       reinterpret_cast<uintptr_t>(&ExecuteScope),base+layout.execute);
     for(size_t i=0;i<2;++i){
-        const auto& site=layout.sites[i];const uint32_t island=static_cast<uint32_t>(i*1024);
-        const uint32_t metadata=2560+static_cast<uint32_t>(i*128);
+        const auto& site=layout.sites[i];const uint32_t island=static_cast<uint32_t>(i*GuardArena::GateStride);
+        const uint32_t metadata=Tail+256+static_cast<uint32_t>(i*128);
         GuardRequire(Equal(image+site.guard,site.bytes),"CET guard bytes changed");
         StacklessGate gate(address+island,site.r15,s.arena->Binding().Guard(),s.arena->Epoch(),
                            base+site.active,base+site.empty);
-        GuardRequire(gate.Code().size()<1024,"observer gate capacity");
+        GuardRequire(gate.Code().size()<GuardArena::GateStride,"observer gate capacity");
         std::memcpy(p+island,gate.Code().data(),gate.Code().size());
         const auto original=Original(base,site.guard,site.start,site.unwind);
         GuardRequire(original.EndAddress==site.end,"CET dispatcher extent changed");
@@ -271,11 +299,21 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
     if(!control)return Refuse("lifecycle-lock-busy");
     if(closed.load(std::memory_order_acquire))return Refuse("retired-during-prepare");
     if(auto* s=session.load(std::memory_order_acquire)){
-        if(s->retiring||s->parent!=parent||s->fullName!=fullName)return Refuse("existing-session-target-refused");
-        if(!s->arena->Binding().HasLiveBinding())
-            s->discovery->armed.store(1,std::memory_order_release);
+        if(s->retiring||!Root(*s))return Refuse("existing-session-owner-refused");
+        // Reset recyclable identities only under the actual exclusive CET
+        // lock; no dispatcher can retain a prior published identity.
+        ExistingMutexLease lease(s->mutex);
+        if(!lease||!Root(*s))return Refuse("CET-exclusive-lock-busy");
+        if(!s->arena->Epoch().Current()){
+            std::lock_guard requests(s->requestsLock);
+            if(s->retiring||closed)return Refuse("retired-during-clear");
+            s->arena->Binding().ResetAfterLockedClear();
+            s->requests={};
+            if(!s->arena->Epoch().CompleteLockedClear())return Refuse("clear-epoch-refused");
+        }
+        if(!AddRequest(*s,parent,fullName))return Refuse("target-already-owned-or-capacity");
         if(closed.load(std::memory_order_acquire)){Disable(*s);return Refuse("retired-during-rearm");}
-        Status("existing-session-accepted");return true;
+        Status("existing-session-target-accepted");return true;
     }
     std::unique_ptr<Session> s;
     try{
@@ -301,7 +339,6 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
         // hold ordinary module references, not permanent Windows PINs.
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
               reinterpret_cast<LPCWSTR>(&PrepareObserver),&s->self.h))return Refuse("native-module-reference-failed");
-        s->parent=parent;s->fullName=fullName;
         s->mutex=reinterpret_cast<void*>(s->root+OwnerLayout::MutexOffset);
         s->execute=reinterpret_cast<ExecuteFn>(base+s->layout->execute);
         ExistingMutexLease lease(s->mutex);
@@ -322,8 +359,11 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
         const auto result=s->patches->Change(lease,true);
         if(result==GuardResult::Success){
             auto* stable=s.release();
-            stable->discovery->armed.store(1,std::memory_order_release);
             session.store(stable,std::memory_order_release);
+            if(!AddRequest(*stable,parent,fullName)){
+                Disable(*stable);closed.store(true,std::memory_order_release);
+                return Refuse("initial-target-refused");
+            }
             // No guard/callsite executes until the existing exclusive
             // lease releases. Retirement can now safely see stable state.
             if(closed.load(std::memory_order_acquire)){Disable(*stable);return Refuse("retired-after-publish");}
@@ -345,40 +385,67 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
     }
 }
 const char* ObserverLastStatus() noexcept {return observerStatus;}
-int32_t BindObserver() noexcept {
+// Legacy no-argument Bind remains available to the installed #119 Lua
+// lane. Multi-lane generated hosts pass their own exact RTTI target, so
+// a nested/foreign callback cannot accidentally claim another pending lane.
+int32_t BindObserverTarget(uintptr_t expectedParent,uint64_t expectedName)noexcept{
     auto* s=session.load(std::memory_order_acquire);
     if(!s||s->retiring||closed){Status("bind-no-live-owner-session");return 0;}
     if(!currentChain||!s->discovery->armed.load(std::memory_order_acquire)){
-        Status(discoveryStatus);
-        s->discovery->armed.store(0,std::memory_order_release);return 0;
+        Status(discoveryStatus);return 0;
     }
-    auto id=Chain(currentChain);
-    if(!Target(*s,id)){Status("bind-current-chain-identity-refused");s->discovery->armed.store(0,std::memory_order_release);return 0;}
+    const auto id=Chain(currentChain);
+    uintptr_t parent=0;uint64_t name=0;
+    if(!Target(*s,id,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
+        Status("bind-current-chain-identity-refused");return 0;
+    }
+    std::lock_guard requests(s->requestsLock);
+    if(!expectedParent){
+        size_t pending=0;for(const auto& r:s->requests)if(r.parent&&!r.handle)++pending;
+        if(pending!=1){Status("legacy-bind-ambiguous");return 0;}
+    }
+    auto* request=Find(*s,parent,name);
     auto& epoch=s->arena->Epoch();
-    if(!epoch.Current()&&!epoch.CompleteLockedClear()){Status("bind-epoch-refused");return 0;}
+    if(!request||request->handle||!epoch.Current()||s->retiring||closed){
+        Status("bind-target-not-pending");return 0;
+    }
     const auto handle=s->arena->Binding().Bind(GetCurrentThreadId(),epoch.Current(),id);
-    s->discovery->armed.store(0,std::memory_order_release);
-    if(handle>INT32_MAX||s->retiring||closed){Status("bind-handle-or-lifetime-refused");epoch.Disable();return 0;}
-    Status(handle?"bound-exact-sole-before":"bind-record-refused");
-    return static_cast<int32_t>(handle);
+    if(!handle||handle>INT32_MAX){
+        *request={};RefreshDiscovery(*s);Status("bind-record-refused");return 0;
+    }
+    if(s->retiring||closed){
+        s->arena->Binding().Release(GetCurrentThreadId(),handle);
+        *request={};RefreshDiscovery(*s);Status("bind-lifetime-refused");return 0;
+    }
+    request->handle=static_cast<int32_t>(handle);RefreshDiscovery(*s);
+    Status("bound-exact-sole-before");return request->handle;
+}
+int32_t BindObserver() noexcept{return BindObserverTarget(0,0);}
+bool CancelObserverTarget(uintptr_t parent,uint64_t fullName)noexcept{
+    auto* s=session.load(std::memory_order_acquire);
+    if(!s||!parent||!fullName)return Refuse("cancel-no-session-or-target");
+    std::lock_guard requests(s->requestsLock);
+    auto* r=Find(*s,parent,fullName);
+    if(!r||r->handle)return Refuse("cancel-no-pending-target");
+    *r={};RefreshDiscovery(*s);Status("cancelled-pending-target");return true;
 }
 bool SetObserverDemand(int32_t handle,bool active) noexcept {
     auto* s=session.load(std::memory_order_acquire);
     if(!s||s->retiring||closed)return Refuse("demand-no-live-session");
     const bool ok=handle>0&&s->arena->Binding().SetDemand(GetCurrentThreadId(),static_cast<uint64_t>(handle),active);
-    // A failed wake must never leave an earlier dormant authorization.
-    if(!ok)s->arena->Epoch().Disable();
-    Status(ok?(active?"wake-accepted":"sleep-accepted"):"demand-refused-epoch-disabled");
+    // Unique handles cannot authorize another record. Invalid/stale
+    // transitions must not revoke a different target's live sleep state.
+    Status(ok?(active?"wake-accepted":"sleep-accepted"):"demand-handle-refused");
     return ok;
 }
 bool ReleaseObserver(int32_t handle) noexcept {
     auto* s=session.load(std::memory_order_acquire);
-    if(!s)return Refuse("release-no-session");
-    s->discovery->armed.store(0,std::memory_order_release);
-    const bool ok=handle>0&&s->arena->Binding().Release(GetCurrentThreadId(),static_cast<uint64_t>(handle));
-    if(!ok)s->arena->Epoch().Disable();
-    Status(ok?"released":"release-refused-epoch-disabled");
-    return ok;
+    if(!s||handle<=0)return Refuse("release-no-session-or-handle");
+    std::lock_guard requests(s->requestsLock);
+    const bool ok=s->arena->Binding().Release(GetCurrentThreadId(),static_cast<uint64_t>(handle));
+    for(auto& r:s->requests)if(r.handle==handle){r={};break;}
+    RefreshDiscovery(*s);
+    Status(ok?"released":"release-handle-refused");return ok;
 }
 void RetireObserver() noexcept {
     closed.store(true,std::memory_order_release);

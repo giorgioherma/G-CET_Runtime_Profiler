@@ -11,8 +11,6 @@
 
 namespace gcet::cet_dispatch {
 class StacklessGate {
-    using State=ObserverBinding::GuardState;
-    static_assert(std::is_standard_layout_v<State>);
     static_assert(sizeof(std::atomic<uint64_t>)==8&&std::atomic<uint64_t>::is_always_lock_free);
     uintptr_t base_;
     bool r15_;
@@ -69,49 +67,71 @@ class StacklessGate {
         Bytes({0x49,0x83,r15_?uint8_t{0x7f}:uint8_t{0x7e},end,0});NE();
     }
 public:
+    template<class State>
     StacklessGate(uintptr_t base,bool r15,const State& state,const DispatchEpoch& epoch,
                   uintptr_t activeEdge,uintptr_t emptyEdge):base_(base),r15_(r15){
-        const uintptr_t s=reinterpret_cast<uintptr_t>(&state);
-        const uintptr_t id=s+offsetof(State,identity);
-        const uintptr_t token=s+offsetof(State,token);
+        static_assert(std::is_standard_layout_v<State>);
+        constexpr size_t capacity=State::Capacity;
+        static_assert(capacity>=1&&capacity<=64&&(capacity&(capacity-1))==0);
+        using Entry=typename std::remove_cvref_t<decltype(state.slots)>::value_type;
+        static_assert(std::is_standard_layout_v<Entry>);
+        const auto mask=reinterpret_cast<uintptr_t>(&state.mask);
         const auto ep=reinterpret_cast<uintptr_t>(&epoch.EpochWord());
         const auto depth=reinterpret_cast<uintptr_t>(&epoch.ClearDepthWord());
-        // Original CET empty branch ALWAYS wins, even if no G-CET binding.
+        // Preserve original empty edge, and one cheap no-sleepers test.
         StockCompare();Branch(0x85,sleep_);
-        // Aligned x64 loads are acquire-ordered (TSO). The nonzero
-        // release-published sleep handle makes immutable identity visible.
-        const auto sleeping=s+offsetof(State,sleeping);
-        CmpZero(sleeping,true);E();
-        Bytes({0x4c,0x3b,r15_?uint8_t{0x3d}:uint8_t{0x35}});
-        Rip(id+offsetof(SoleBeforeIdentity,chain));NE();
-        Epoch(ep,depth,token);
-        Bytes({0x41,0x80,r15_?uint8_t{0x7f}:uint8_t{0x7e},0x71,0});NE();
-        Load(0);CmpState(id+offsetof(SoleBeforeIdentity,trampoline));NE();
-        Load(8);CmpState(id+offsetof(SoleBeforeIdentity,scripting));NE();
-        // Require the originally verified owning storage, not merely a
-        // matching Context pointer in an arbitrary changed vector.
-        Load(24);CmpState(id+offsetof(SoleBeforeIdentity,storage));NE();
-        Bytes({0x48,0x85,0xc0});E();
-        Bytes({0xa8,7});NE();
-        Bytes({0x48,0x83,0xc0,8});Branch(0x82,fallback_);
-        CmpChain(32);NE();CmpChain(40);Branch(0x87,fallback_);
-        AlignedChainWord(40);
-        EmptyVector(56,64,72);EmptyVector(88,96,104);
-        Load(24);Bytes({0x48,0x8b,0});CmpState(id+offsetof(SoleBeforeIdentity,context));NE();
-        Epoch(ep,depth,token);
-        // Last demand read is the bypass decision point. A completed
-        // cross-thread wake/release before this read must take stock.
-        CmpZero(sleeping,true);E();
+        CmpZero(mask,true);E();
+        if constexpr(capacity>1){
+            // RAX only: ((chain >> 4) ^ (chain >> 12)) & (capacity-1).
+            Bytes({0x4c,0x89,r15_?uint8_t{0xf8}:uint8_t{0xf0}});
+            Bytes({0x48,0xc1,0xe8,8,0x4c,0x31,r15_?uint8_t{0xf8}:uint8_t{0xf0}});
+            Bytes({0x48,0xc1,0xe8,4,0x83,0xe0,static_cast<uint8_t>(capacity-1)});
+            // BT memory is safe only after the index is masked to 0..63.
+            Bytes({0x48,0x0f,0xa3,0x05});Rip(mask);
+            Branch(0x83,fallback_); // JNC: no dormant record in this bucket
+        }
+        // A fixed-depth decision tree selects RIP-relative immutable
+        // records without a second scratch register, stack spill, indirect
+        // jump or subscriber scan. Same validation body for every slot.
+        auto leaf=[&](size_t slot){
+            const auto at=reinterpret_cast<uintptr_t>(&state.slots[slot]);
+            const auto id=at+offsetof(Entry,identity);
+            const auto token=at+offsetof(Entry,token);
+            const auto sleeping=at+offsetof(Entry,sleeping);
+            CmpZero(sleeping,true);E();
+            Bytes({0x4c,0x3b,r15_?uint8_t{0x3d}:uint8_t{0x35}});
+            Rip(id+offsetof(SoleBeforeIdentity,chain));NE();
+            Epoch(ep,depth,token);
+            Bytes({0x41,0x80,r15_?uint8_t{0x7f}:uint8_t{0x7e},0x71,0});NE();
+            Load(0);CmpState(id+offsetof(SoleBeforeIdentity,trampoline));NE();
+            Load(8);CmpState(id+offsetof(SoleBeforeIdentity,scripting));NE();
+            Load(24);CmpState(id+offsetof(SoleBeforeIdentity,storage));NE();
+            Bytes({0x48,0x85,0xc0});E();
+            Bytes({0xa8,7});NE();
+            Bytes({0x48,0x83,0xc0,8});Branch(0x82,fallback_);
+            CmpChain(32);NE();CmpChain(40);Branch(0x87,fallback_);
+            AlignedChainWord(40);
+            EmptyVector(56,64,72);EmptyVector(88,96,104);
+            Load(24);Bytes({0x48,0x8b,0});CmpState(id+offsetof(SoleBeforeIdentity,context));NE();
+            Epoch(ep,depth,token);
+            // Final sleep authorization read is the decision point.
+            CmpZero(sleeping,true);E();
+            Bytes({0x39,0xc0});Branch(0x84,sleep_);
+        };
+        auto tree=[&](auto&& self,size_t lo,size_t hi)->void{
+            if(hi-lo==1){leaf(lo);return;}
+            const auto mid=(lo+hi)/2;
+            Bytes({0x83,0xf8,static_cast<uint8_t>(mid),0x0f,0x83});
+            const auto right=code_.size();Dword(0);
+            self(self,lo,mid);Fix(right,base_+code_.size());
+            self(self,mid,hi);
+        };
+        tree(tree,0,capacity);
         const auto empty=base_+code_.size();
-        // Windows x64 recognizes an unconditional tail jump as an epilogue,
-        // even though this island did not unwind CET's frame. A conditional
-        // branch is not an epilogue instruction. Empty edge resets flags
-        // immediately; CMP EAX,EAX makes the JE unconditional in meaning.
+        // No unconditional tail interpreted as a Windows x64 epilogue.
         Bytes({0x39,0xc0});Exit(0x84,emptyEdge);
         const auto fallback=base_+code_.size();
-        StockCompare(); // restore the actual original branch flags
-        Exit(0x84,activeEdge);
-        Exit(0x85,emptyEdge); // exhaustive original compare outcome
+        StockCompare();Exit(0x84,activeEdge);Exit(0x85,emptyEdge);
         for(auto at:fallback_)Fix(at,fallback);
         for(auto at:sleep_)Fix(at,empty);
     }

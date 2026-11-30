@@ -25,7 +25,7 @@ void Check(bool ok,const char* why){if(!ok){std::cerr<<why<<"\n";std::abort();}}
 using Run=int(*)(const void*);
 using namespace gcet::research;
 constexpr uint32_t Guard=5,Active=16,Empty=32,OriginalEnd=48;
-constexpr uint32_t Entries[]={0,128},Islands[]={512,1024};
+constexpr uint32_t Entries[]={0,128},Islands[]={4096,4096+GuardArena::GateStride};
 constexpr uint32_t OriginalThunk=2048,BridgeThunk=2080,FinallyThunk=2112;
 constexpr uint32_t OriginalInfos[]={2304,2432},IslandInfos[]={2560,2688};
 struct alignas(8) Chain {
@@ -97,12 +97,12 @@ void UnwindInfo(uint8_t* dst,uint8_t prologue,uint8_t offset,uint32_t handler,bo
 static void CheckProductionIslands(){
     auto arena=std::make_unique<GuardArena>();Check(arena->Base()!=nullptr,"island arena");
     auto* p=arena->Base();
-    struct Control {std::atomic<uint8_t> armed{0};uint64_t name=0x12345678;};
-    auto* ctl=new(p+4096+1024) Control;
+    struct Control {std::atomic<uint8_t> armed{0};uint64_t name=0x12345678;std::atomic<uint64_t> names{uint64_t{1}<<(name&63)};};
+    auto* ctl=new(p+GuardArena::DiscoveryOffset) Control;
     const uint8_t original[]={0xb8,1,0,0,0,0xc3},scope[]={0xb8,2,0,0,0,0xc3};
     std::memcpy(p+128,original,sizeof(original));std::memcpy(p+160,scope,sizeof(scope));
     EmitDiscoveryTail(p,reinterpret_cast<uintptr_t>(&ctl->armed),
-                      reinterpret_cast<uintptr_t>(&ctl->name),reinterpret_cast<uintptr_t>(p+160),
+                      reinterpret_cast<uintptr_t>(&ctl->names),reinterpret_cast<uintptr_t>(p+160),
                       reinterpret_cast<uintptr_t>(p+128));
     // push rbx; push r12; mov r12,rcx; cmp edx,0; jmp clear island
     const uint8_t entry[]={0x53,0x41,0x54,0x49,0x89,0xcc,0x83,0xfa,0,0xe9,0,0,0,0};
@@ -174,7 +174,7 @@ int main(){
         std::memcpy(p+entry+Empty,empty,sizeof(empty));
         StacklessGate gate(base+island,r15,arena->Binding().Guard(),arena->Epoch(),
                            base+entry+Active,base+entry+Empty);
-        Check(gate.Code().size()<512,"gate overlap");
+        Check(gate.Code().size()<GuardArena::GateStride,"gate overlap");
         std::memcpy(p+island,gate.Code().data(),gate.Code().size());
         const auto info=OriginalInfos[i],completedInfo=IslandInfos[i];
         UnwindInfo(p+info,2,2,OriginalThunk,r15);

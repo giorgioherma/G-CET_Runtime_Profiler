@@ -596,6 +596,24 @@ namespace {
         f->code++;*out=gcet::cet_dispatch::BindObserver();
         ObserverLog("bind",gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
+    void ObserverBindTarget(RED4ext::IScriptable*,RED4ext::CStackFrame* f,int32_t* out,int64_t) {
+        RED4ext::CName klass{},method{};
+        RED4ext::GetParameter(f,&klass);RED4ext::GetParameter(f,&method);f->code++;
+        auto* rtti=RED4ext::CRTTISystem::Get();auto* type=rtti?rtti->GetClass(klass):nullptr;
+        auto* target=type?type->GetFunction(method):nullptr;
+        *out=target&&target->parent?gcet::cet_dispatch::BindObserverTarget(
+            reinterpret_cast<uintptr_t>(target->parent),target->fullName.hash):0;
+        ObserverLog("bind-target",target&&target->parent?gcet::cet_dispatch::ObserverLastStatus():"RTTI-target-missing",*out);
+    }
+    void ObserverCancelTarget(RED4ext::IScriptable*,RED4ext::CStackFrame* f,bool* out,int64_t) {
+        RED4ext::CName klass{},method{};
+        RED4ext::GetParameter(f,&klass);RED4ext::GetParameter(f,&method);f->code++;
+        auto* rtti=RED4ext::CRTTISystem::Get();auto* type=rtti?rtti->GetClass(klass):nullptr;
+        auto* target=type?type->GetFunction(method):nullptr;
+        *out=target&&target->parent&&gcet::cet_dispatch::CancelObserverTarget(
+            reinterpret_cast<uintptr_t>(target->parent),target->fullName.hash);
+        ObserverLog("cancel-target",target&&target->parent?gcet::cet_dispatch::ObserverLastStatus():"RTTI-target-missing",*out);
+    }
     void ObserverDemand(RED4ext::IScriptable*,RED4ext::CStackFrame* f,bool* out,int64_t) {
         int32_t handle=0;bool active=true;
         RED4ext::GetParameter(f,&handle);RED4ext::GetParameter(f,&active);f->code++;
@@ -641,6 +659,8 @@ namespace {
         const char* handleNames[]={"handle"};
         RegisterFunction("GCETObserverPrepare",ObserverPrepare,"Bool",observerNames,observerTypes,2);
         RegisterFunction("GCETObserverBind",ObserverBind,"Int32",nullptr,nullptr,0);
+        RegisterFunction("GCETObserverBindTarget",ObserverBindTarget,"Int32",observerNames,observerTypes,2);
+        RegisterFunction("GCETObserverCancelTarget",ObserverCancelTarget,"Bool",observerNames,observerTypes,2);
         RegisterFunction("GCETObserverSetDemand",ObserverDemand,"Bool",demandNames,demandTypes,2);
         RegisterFunction("GCETObserverRelease",ObserverRelease,"Bool",handleNames,intTypes,1);
         RegisterFunction("GCETObserverRetire",ObserverRetire,nullptr,nullptr,nullptr,0);

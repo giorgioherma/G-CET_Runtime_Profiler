@@ -16,24 +16,27 @@ inline void AbsoluteTail(uint8_t* at,uintptr_t target){
 // No frame, no register arguments or stack arguments changed. Stock path
 // uses one byte comparison and two direct edges; the native scope exists
 // only while a source-owned callback is being bound.
-inline void EmitDiscoveryTail(uint8_t* t,uintptr_t armed,uintptr_t name,
+inline void EmitDiscoveryTail(uint8_t* t,uintptr_t armed,uintptr_t names,
                               uintptr_t scope,uintptr_t original){
+    // 64-bit pending-name filter; collision only enters the cold exact
+    // target check. RAX is not a Win64 argument register. No new frame.
     const uint8_t code[]={
-        0x80,0x3d,0,0,0,0,0,             // cmp armed,0
-        0x0f,0x84,0,0,0,0,              // je stock
-        0x48,0x8b,0x01,                 // mov rax,[rcx] (trampoline)
-        0x48,0x85,0xc0,                 // test rax,rax
-        0x0f,0x84,0,0,0,0,              // je stock
-        0x48,0x8b,0x40,0x08,            // mov rax,[rax+8] (fullName)
-        0x48,0x3b,0x05,0,0,0,0,         // cmp name
-        0x0f,0x85,0,0,0,0               // jne stock
+        0x80,0x3d,0,0,0,0,0,
+        0x0f,0x84,0,0,0,0,
+        0x48,0x8b,0x01,
+        0x48,0x85,0xc0,
+        0x0f,0x84,0,0,0,0,
+        0x48,0x8b,0x40,0x08,
+        0x83,0xe0,0x3f,                 // and eax,63
+        0x48,0x0f,0xa3,0x05,0,0,0,0,   // bt pending mask,rax
+        0x0f,0x83,0,0,0,0               // jnc stock
     };
-    static_assert(sizeof(code)==42);
+    static_assert(sizeof(code)==46);
     std::memcpy(t,code,sizeof(code));
-    const auto stock=reinterpret_cast<uintptr_t>(t+56);
+    const auto stock=reinterpret_cast<uintptr_t>(t+60);
     WriteRelative(t+2,armed,1);WriteRelative(t+9,stock);
-    WriteRelative(t+21,stock);WriteRelative(t+32,name);WriteRelative(t+38,stock);
-    AbsoluteTail(t+42,scope);t[56]=0xe9;WriteRelative(t+57,original);
+    WriteRelative(t+21,stock);WriteRelative(t+36,names);WriteRelative(t+42,stock);
+    AbsoluteTail(t+46,scope);t[60]=0xe9;WriteRelative(t+61,original);
 }
 inline constexpr size_t LockedClearIslandSize=35;
 // Only at the proven post-acquisition Clear instruction, under CET's
