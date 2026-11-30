@@ -2312,6 +2312,20 @@ public static class PassGeneratorService
         return string.Join("\n", lines);
     }
 
+    // A lexical getter candidate is not necessarily generatable (local
+    // budget, existing coordinator, and complete helper proof still apply).
+    // Use the actual owner on a disposable projection, not its prefilter.
+    internal static string[] AnalyzeNativeReadReuse(string modsRoot)
+    {
+        var staged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+        NativeReadReuseSource.TryStage(default,modsRoot,staged,
+            new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase),
+            new List<object>(),new List<object>(),
+            provider => SharedProviderRecipes.TryGetValue(provider,out var recipe)
+                ? BuildSharedProviderHeader(recipe) : Array.Empty<string>());
+        return staged.Keys.OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
     // Shared dependency proof for the read-only projection and generation.
     // Direct observers must not depend on a compatible ActionRouter owner.
     internal static bool HasScalarObserverTransport(FixedZeroEngineBuild framework,bool requireInstalled)

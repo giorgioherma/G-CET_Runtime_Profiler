@@ -190,8 +190,10 @@ public static class ResolverService
         // when the selected capture has no entry for that owner.
         var scalarReadyFiles=PassGeneratorService.AnalyzeScalarObserverDemand(modsRoot,effectiveRuntime,
             out var scalarCandidates);
-        var sourceGenericReady = NativeReadReuseSource.Analyze(modsRoot).Select(x=>x.RelativeFile)
+        var readReadyFiles=PassGeneratorService.AnalyzeNativeReadReuse(modsRoot);
+        var sourceGenericReady = readReadyFiles
             .Concat(scalarReadyFiles).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        augmented["sourceNativeReadReadyFiles"]=JsonSerializer.SerializeToNode(readReadyFiles);
         augmented["nativeScalarObserverDemand"] = JsonSerializer.SerializeToNode(new {
             contract="GCET_NATIVE_SCALAR_OBSERVER_DEMAND_V1",
             source="CURRENT_INSTALLED_LUA_NOT_CAPTURE_GATED",

@@ -74,10 +74,15 @@ try {
     }
     if ([int]$secondResult.SemanticReadyRuleCount -ne 0 -or
         [int]$secondResult.GenericResolvedCount -ne 0 -or
+        [int]$secondResult.SourceGenericReadyFileCount -ne 0 -or
         [int]$secondResult.OptimizationCoverage.ReadyRuleCount -ne 0) {
         throw ('SECOND_PASS_ANALYZE_STILL_ADVERTISES_COMPLETE_RULES: semantic=' +
             $secondResult.SemanticReadyRuleCount + ' generic=' +
-            $secondResult.GenericResolvedCount + ' catalog=' +
+            $secondResult.GenericResolvedCount +
+            ' sourceReady=' + $secondResult.SourceGenericReadyFileCount +
+            ' readFiles=' + (@($analysis.sourceNativeReadReadyFiles) -join ',') +
+            ' scalarFiles=' + (@($analysis.nativeScalarObserverDemand.candidates | ForEach-Object {$_.file}) -join ',') +
+            ' catalog=' +
             $secondResult.OptimizationCoverage.ReadyRuleCount +
             ' semanticIds=' + ($readySemantic -join ',') +
             ' genericIds=' + ($readyGeneric -join ',') +
@@ -210,7 +215,11 @@ end)
     }
     $scalarRepeat=(& $ResolverExe --capture $Capture --mods $live --json | ConvertFrom-Json)
     if($LASTEXITCODE -ne 0 -or !$scalarRepeat.ok -or [int]$scalarRepeat.SourceGenericReadyFileCount -ne 0){
-        throw 'SCALAR_SOURCE_ONLY_COMPLETED_READINESS_NOT_ZERO'
+        $repeatReport=Get-Content -LiteralPath $scalarRepeat.ResolverPath -Raw | ConvertFrom-Json
+        throw ('SCALAR_SOURCE_ONLY_COMPLETED_READINESS_NOT_ZERO: count=' +
+            $scalarRepeat.SourceGenericReadyFileCount +
+            ' readFiles=' + (@($repeatReport.sourceNativeReadReadyFiles) -join ',') +
+            ' scalarFiles=' + (@($repeatReport.nativeScalarObserverDemand.candidates | ForEach-Object {$_.file}) -join ','))
     }
     Write-Host 'Repeated first-pass sources: 0 new, 0 failures; unmeasured new owner generic adoption and scalar readiness/generation/completion PASS'
 }
