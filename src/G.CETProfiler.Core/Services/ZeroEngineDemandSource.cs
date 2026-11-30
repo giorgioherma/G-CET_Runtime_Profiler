@@ -2480,6 +2480,31 @@ end
         next=candidate;return true;
     }
 
+    // The existing job lifecycle is independently useful even when the
+    // host has a different (or already optimized) context driver. Reuse
+    // exactly the same scheduler transformation, including its clock and
+    // profiler scopes; do not require or modify a host dispatch.
+    internal static int TryStageJobDemandOwnership(ref FixedZeroEngineBuild framework,
+        List<object> manifest,List<object> skipped)
+    {
+        if(!framework.Files.TryGetValue(SchedulerPath,out var bytes))return 0;
+        var source=Encoding.UTF8.GetString(bytes);
+        if(!TryIdleScheduler(source,out var next))
+        {
+            skipped.Add(new{type="FRAMEWORK_SCHEDULER_JOB_DEMAND",Owner="0-Engine",file=SchedulerPath,
+                reason="Canonical private job lifecycle not structurally proven; retain existing execution."});
+            return 0;
+        }
+        if(next==source)return 0;
+        var files=framework.Files.ToDictionary(p=>p.Key,p=>p.Value,StringComparer.OrdinalIgnoreCase);
+        files[SchedulerPath]=Encoding.UTF8.GetBytes(next);
+        framework=framework with{Files=files};
+        manifest.Add(new{type="FRAMEWORK_SCHEDULER_JOB_DEMAND",Owner="0-Engine",file=SchedulerPath,
+            sourceProof=true,policy="EXISTING_JOB_OWNERSHIP",callbackOrCadenceChanged=false,
+            addsRecurringProducer=false});
+        return 1;
+    }
+
     internal static bool TryIdleHost(string source, out string next)
     {
         next = source;

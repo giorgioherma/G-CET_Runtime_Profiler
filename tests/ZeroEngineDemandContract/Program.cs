@@ -31,8 +31,8 @@ if(args.Length==3&&args[0]=="--execution-ownership")
         ["routerSubscriber"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?SubscribeAction\s*\(",
         ["beforeObserver"]=@"\b(?:Observe|ObserveBefore)\s*\(",
         ["afterObserver"]=@"\bObserveAfter\s*\(",
-        ["observerDemandOwner"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?(?:OwnNativeObserver|OwnObserver)\s*\(",
-        ["jobDemandOwner"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?OwnDemand\s*\(",
+        ["observerDemandOwner"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?(?:OwnNativeObserver|OwnObserver)\s*\(|\bpcall\s*\(\s*(?:[A-Za-z_]\w*\s*\.\s*)+(?:OwnNativeObserver|OwnObserver)\s*,",
+        ["jobDemandOwner"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?OwnDemand\s*\(|\bpcall\s*\(\s*[A-Za-z_]\w*\s*\.\s*OwnDemand\s*,",
         ["nativeReadReference"]=@"\bGame\s*\.\s*GCET(?:Read[A-Za-z_]\w*|PlayerVector4(?:Live|Valid)?)\b",
         ["persistentPlayerReference"]=@"\bGame\s*\.\s*GCETPlayer(?:Subscribe|Unsubscribe)\b",
         ["nativeLocationAttach"]=@"\b[A-Za-z_]\w*\s*:\s*attach(?:Compiled|PerSite)\s*\(",
@@ -41,7 +41,7 @@ if(args.Length==3&&args[0]=="--execution-ownership")
         ["directGuardSleep"]=@"\b__gcetDirectGuard\.Sleep\s*\("
     };
     var regexes=patterns.ToDictionary(pair=>pair.Key,pair=>new System.Text.RegularExpressions.Regex(
-        @"(?<definition>\bfunction\s+)?"+pair.Value,System.Text.RegularExpressions.RegexOptions.CultureInvariant));
+        @"(?<definition>\bfunction\s+)?(?:"+pair.Value+")",System.Text.RegularExpressions.RegexOptions.CultureInvariant));
     int CountSites(string code,string key)=>regexes[key].Matches(code).Cast<System.Text.RegularExpressions.Match>()
         .Count(m=>!m.Groups["definition"].Success);
     // The test is independent of filenames/mods and rejects comment or
@@ -53,10 +53,14 @@ local example = [=[Mod.SubscribeAction(x)]=]
 function Scheduler.Every(a,b,c) end
 local h = Mod.Schedule.Every(1, fn)
 h.OwnDemand(lane)
+pcall(h.OwnDemand, lane)
+function h.OwnDemand(lane) end
+pcall(api.OwnNativeObserver, klass, method)
 Game.GCETPlayerSubscribe(1, 2)
 """);
     Check(CountSites(fixture,"schedulerRepeat")==1&&CountSites(fixture,"routerSubscriber")==0&&
-        CountSites(fixture,"jobDemandOwner")==1&&CountSites(fixture,"persistentPlayerReference")==1,
+        CountSites(fixture,"jobDemandOwner")==2&&CountSites(fixture,"observerDemandOwner")==1&&
+        CountSites(fixture,"persistentPlayerReference")==1,
         "execution ownership inventory must distinguish actual code");
     void Audit(string label,Dictionary<string,string> files,bool details)
     {
@@ -89,6 +93,20 @@ Game.GCETPlayerSubscribe(1, 2)
     }
     Audit("stock",sourceFiles,false);
     Audit("composed",winning,true);
+    // The actual generated framework must supply both halves of the existing
+    // native location lifetime link. Do not count capability definitions as
+    // registrations or claim any loaded binding from this check.
+    Check(winning.TryGetValue(ZeroEngineDemandSource.SchedulerPath,out var actualScheduler)&&
+        winning.TryGetValue(ZeroEngineDemandSource.SpatialHostPath,out var actualLocation),
+        "actual composed framework ownership files missing");
+    var actualSchedulerText=File.ReadAllText(winning[ZeroEngineDemandSource.SchedulerPath]);
+    var actualLocationText=File.ReadAllText(winning[ZeroEngineDemandSource.SpatialHostPath]);
+    Check(ZeroEngineDemandSource.TryIdleScheduler(actualSchedulerText,out var provenScheduler)&&
+        provenScheduler==actualSchedulerText&&
+        CountSites(NativeSourceLexicalProof.MaskNonCode(actualLocationText),"jobDemandOwner")>0&&
+        ZeroEngineDemandSource.TryNativeLocationRegistrationDemand(actualLocationText,out var provenLocation)&&
+        provenLocation==actualLocationText,"actual generated native location lifetime ownership incomplete");
+    Console.WriteLine("EXECUTION_OWNERSHIP composed canonical job/native location lifetime pair source proof PASS");
     Console.WriteLine("EXECUTION_OWNERSHIP inventory complete; aliases/dynamic registration and runtime binding remain unproven; no additional gating inferred.");
     return;
 }
@@ -1088,6 +1106,24 @@ return Engine
         [ZeroEngineDemandSource.InitPath] = Encoding.UTF8.GetBytes(h),
         [ZeroEngineDemandSource.SchedulerPath] = Encoding.UTF8.GetBytes(s)
     }, "", "", "", "");
+    // Host-independent ownership: even an unrecognized driver is not a
+    // prerequisite for the canonical job state mutation proof.
+    var foreignDriver="-- unrelated host context driver\nreturn {}\n";
+    var independentBuild=IdleFramework(foreignDriver,scheduler);
+    Check(ZeroEngineDemandSource.TryStageJobDemandOwnership(ref independentBuild,new(),new())==1&&
+        Encoding.UTF8.GetString(independentBuild.Files[ZeroEngineDemandSource.InitPath])==foreignDriver&&
+        Encoding.UTF8.GetString(independentBuild.Files[ZeroEngineDemandSource.SchedulerPath])==idleScheduler,
+        "independent scheduler ownership without idle host");
+    Check(ZeroEngineDemandSource.TryStageJobDemandOwnership(ref independentBuild,new(),new())==0,
+        "independent ownership repeat");
+    var independentPartial=IdleFramework(foreignDriver,partialOwner);
+    Check(ZeroEngineDemandSource.TryStageJobDemandOwnership(ref independentPartial,new(),new())==1&&
+        Encoding.UTF8.GetString(independentPartial.Files[ZeroEngineDemandSource.SchedulerPath])==idleScheduler,
+        "independent ownership partial completion");
+    var independentDrift=IdleFramework(foreignDriver,unknownOwner);
+    Check(ZeroEngineDemandSource.TryStageJobDemandOwnership(ref independentDrift,new(),new())==0&&
+        Encoding.UTF8.GetString(independentDrift.Files[ZeroEngineDemandSource.SchedulerPath])==unknownOwner,
+        "unproven scheduler refusal must preserve source");
     var idleBuild = IdleFramework(idleHostFixture, scheduler);
     Check(ZeroEngineDemandSource.TryStage(idleRoot, ref idleBuild, new(), new(), new(), new()) == 1,
         "framework-only idle scheduler stage");

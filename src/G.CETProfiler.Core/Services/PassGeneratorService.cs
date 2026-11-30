@@ -191,6 +191,11 @@ public static class PassGeneratorService
         var centralDemandTransforms = ZeroEngineDemandSource.TryStage(
             modsRoot, ref fixedRuntime, staged, appliedTransformsByFile,
             transformManifest, skipped);
+        // Native ownership is not conditional on the optional idle-host driver.
+        // The combined idle stage may already have completed the same source.
+        if(effectiveRuntime.Native is not null)
+            centralDemandTransforms += ZeroEngineDemandSource.TryStageJobDemandOwnership(
+                ref fixedRuntime,transformManifest,skipped);
         var locationDemandTransforms = ZeroEngineDemandSource.TryStageNativeLocationRegistrationDemand(ref fixedRuntime, transformManifest);
         var poseReaderTransforms = ZeroEngineDemandSource.TryStagePose(ref fixedRuntime, transformManifest,
             effectiveRuntime.Native?.HasTypedPoseRead == true,
