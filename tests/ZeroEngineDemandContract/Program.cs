@@ -1146,9 +1146,10 @@ return Router
     Check(ZeroEngineObserverDemandSource.TryStageAfter(ref afterBuild,true,out afterIntegrated)==0&&afterIntegrated&&
         afterFiles.All(p=>p.Value.SequenceEqual(afterBuild.Files[p.Key])),
         "combined Before/After rerun");
-    var priorPhaseScheduler=Encoding.UTF8.GetString(afterFiles[ZeroEngineDemandSource.SchedulerPath])
-        .Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
     var afterScheduler=Encoding.UTF8.GetString(afterFiles[ZeroEngineDemandSource.SchedulerPath]);
+    var priorPhaseScheduler=afterScheduler.Replace("demand.ObserverPhaseAware = true\r\n","",StringComparison.Ordinal)
+        .Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
+    Check(priorPhaseScheduler!=afterScheduler,"historical phase capability removed");
     Check(ZeroEngineObserverDemandSource.TryScheduler(priorPhaseScheduler,out var migratedPhase)&&migratedPhase==afterScheduler,
         "previous phase helper migration");
     var onlyAfter=ObserverFramework(foreignObserverHost,observerRouter,scheduler);
@@ -1161,7 +1162,9 @@ return Router
     Check(!ZeroEngineObserverDemandSource.TryAfterRouter(observerRouter+"\nlocal escaped=afterActive",out _),
         "unproven After counter use must refuse");
     var partialAfter=Encoding.UTF8.GetString(afterFiles[ZeroEngineObserverDemandSource.RouterPath])
+        .Replace("if __gcetAfterEntry then __gcetAfterEntry() end\r\n                ","",StringComparison.Ordinal)
         .Replace("if __gcetAfterEntry then __gcetAfterEntry() end\n                ","",StringComparison.Ordinal);
+    Check(partialAfter!=Encoding.UTF8.GetString(afterFiles[ZeroEngineObserverDemandSource.RouterPath]),"actual missing After entry hook");
     Check(ZeroEngineObserverDemandSource.TryAfterRouter(partialAfter,out var restoredAfter)&&
         restoredAfter==Encoding.UTF8.GetString(afterFiles[ZeroEngineObserverDemandSource.RouterPath]),
         "missing entry bridge completion");

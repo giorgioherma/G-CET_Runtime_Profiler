@@ -992,7 +992,8 @@ end
 """;
     // Current phase-aware transport; previous helper retained only for migration.
     internal static string PreviousPhaseSchedulerHelper =>
-        SchedulerHelper.Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
+        SchedulerHelper.Replace("\r\n","\n",StringComparison.Ordinal)
+            .Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
     internal const string SchedulerHelper = """
 -- G-CET native observer demand v1
 local __gcetObserverLaneId = 0
