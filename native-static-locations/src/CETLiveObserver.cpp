@@ -4,6 +4,7 @@
 #include "CETGuardTransaction.hpp"
 #include "CETStacklessGate.hpp"
 #include "CETObserverIslands.hpp"
+#include "CETObserverSourceMirror.hpp"
 #include <windows.h>
 #include <atomic>
 #include <array>
@@ -46,8 +47,65 @@ struct Session {
     std::atomic<bool> retiring{false};
 };
 std::atomic<Session*> session{nullptr};
-std::atomic<ExecuteFn> originalEntry{nullptr};
 std::atomic<bool> closed{false};
+// Explicit source-owner ABI, mutually exclusive with the stock
+// exact-image machine islands. No raw patching of profiler instructions.
+struct SourceSession {
+    ModuleRef cet,self;
+    const SourceObserverAPI* api=nullptr;
+    SourceObserverMirror mirror{GetCurrentThreadId()};
+};
+std::atomic<SourceSession*> sourceSession{nullptr};
+bool SourceBypass(uintptr_t chain,uint64_t before,uint64_t after,uint64_t overrides,bool gc)noexcept{
+    auto* s=sourceSession.load(std::memory_order_acquire);
+    return s&&s->mirror.CanBypass(GetCurrentThreadId(),chain,before,after,overrides,gc);
+}
+bool SourceSkip(uintptr_t chain,uintptr_t context,uint32_t phase)noexcept{
+    auto* s=sourceSession.load(std::memory_order_acquire);
+    return s&&s->mirror.CanSkip(GetCurrentThreadId(),chain,context,phase);
+}
+void SourceInvalidate()noexcept{
+    if(auto* s=sourceSession.load(std::memory_order_acquire))s->mirror.Invalidate();
+}
+const SourceObserverCallbacks SourceCallbacks{SourceObserverVersion,sizeof(SourceObserverCallbacks),
+    &SourceBypass,&SourceSkip,&SourceInvalidate};
+enum class SourceAdmission{Absent,Accepted,Refused};
+template<class T> bool SourceAddress(HMODULE module,T p)noexcept{
+    HMODULE owner=nullptr;
+    return p&&GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|
+        GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,reinterpret_cast<LPCWSTR>(p),&owner)&&owner==module;
+}
+SourceAdmission TrySourceObserver(uintptr_t parent,uint64_t fullName)noexcept{
+    if(auto* s=sourceSession.load(std::memory_order_acquire))
+        return s->mirror.Prepare(GetCurrentThreadId(),parent,fullName)
+            ?SourceAdmission::Accepted:SourceAdmission::Refused;
+    try{
+        auto s=std::make_unique<SourceSession>();
+        if(!GetModuleHandleExW(0,L"cyber_engine_tweaks.asi",&s->cet.h))return SourceAdmission::Absent;
+        auto query=reinterpret_cast<SourceObserverQuery>(GetProcAddress(s->cet.h,"GCETObserverSourceBridgeV1"));
+        if(!query)return SourceAdmission::Absent;
+        if(!SourceAddress(s->cet.h,query))return SourceAdmission::Refused;
+        const auto* api=query();
+        if(!SourceAddress(s->cet.h,api)||api->version!=SourceObserverVersion||
+           api->size!=sizeof(SourceObserverAPI)||!SourceAddress(s->cet.h,api->attach)||
+           !SourceAddress(s->cet.h,api->detach)||!SourceAddress(s->cet.h,api->current))
+            return SourceAdmission::Refused;
+        if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+             reinterpret_cast<LPCWSTR>(&SourceBypass),&s->self.h))return SourceAdmission::Refused;
+        s->api=api;
+        if(!s->mirror.Prepare(GetCurrentThreadId(),parent,fullName))return SourceAdmission::Refused;
+        // Until publication callbacks return stock. Failed attach never
+        // publishes state; success retains both modules and bounded storage.
+        if(!api->attach(&SourceCallbacks))return SourceAdmission::Refused;
+        auto* stable=s.release();
+        sourceSession.store(stable,std::memory_order_release);
+        if(closed.load(std::memory_order_acquire)){
+            stable->mirror.Retire();api->detach(&SourceCallbacks);return SourceAdmission::Refused;
+        }
+        return SourceAdmission::Accepted;
+    }catch(...){return SourceAdmission::Refused;}
+}
+std::atomic<ExecuteFn> originalEntry{nullptr};
 // Control-only serialization. Never acquired by a dispatcher, callback
 // scope, demand transition, or exception handler.
 SRWLOCK lifecycle=SRWLOCK_INIT;
@@ -245,6 +303,8 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
         if(closed.load(std::memory_order_acquire)){Disable(*s);return false;}
         return true;
     }
+    const auto source=TrySourceObserver(parent,fullName);
+    if(source!=SourceAdmission::Absent)return source==SourceAdmission::Accepted;
     std::unique_ptr<Session> s;
     try{
         s=std::make_unique<Session>();
@@ -294,6 +354,11 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
     }
 }
 int32_t BindObserver() noexcept {
+    if(auto* source=sourceSession.load(std::memory_order_acquire)){
+        SourceObserverContext current{};
+        if(!source->api->current(&current))current={};
+        return source->mirror.Bind(GetCurrentThreadId(),current);
+    }
     auto* s=session.load(std::memory_order_acquire);
     if(!s||s->retiring||closed||s->owner!=GetCurrentThreadId())return 0;
     if(!currentChain||!s->discovery->armed.load(std::memory_order_acquire)){
@@ -309,6 +374,8 @@ int32_t BindObserver() noexcept {
     return static_cast<int32_t>(handle);
 }
 bool SetObserverDemand(int32_t handle,bool active) noexcept {
+    if(auto* source=sourceSession.load(std::memory_order_acquire))
+        return source->mirror.Set(GetCurrentThreadId(),handle,active);
     auto* s=session.load(std::memory_order_acquire);
     if(!s||s->retiring||closed)return false;
     const bool ok=handle>0&&s->arena->Binding().SetDemand(GetCurrentThreadId(),static_cast<uint64_t>(handle),active);
@@ -317,6 +384,8 @@ bool SetObserverDemand(int32_t handle,bool active) noexcept {
     return ok;
 }
 bool ReleaseObserver(int32_t handle) noexcept {
+    if(auto* source=sourceSession.load(std::memory_order_acquire))
+        return source->mirror.Release(GetCurrentThreadId(),handle);
     auto* s=session.load(std::memory_order_acquire);
     if(!s)return false;
     s->discovery->armed.store(0,std::memory_order_release);
@@ -327,6 +396,11 @@ bool ReleaseObserver(int32_t handle) noexcept {
 void RetireObserver() noexcept {
     closed.store(true,std::memory_order_release);
     ExistingMutexLease control(&lifecycle);
+    if(auto* source=sourceSession.load(std::memory_order_acquire)){
+        source->mirror.Retire();
+        if(control)source->api->detach(&SourceCallbacks);
+        return; // stable retained state; no loader teardown race
+    }
     auto* s=session.load(std::memory_order_acquire);
     if(!s)return;
     Disable(*s);

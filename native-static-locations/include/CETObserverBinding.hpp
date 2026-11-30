@@ -204,6 +204,32 @@ private:
      std::array<Entry,Capacity> entries_{};
      Handle next_=0;
      uint64_t sleeping_=0;
+     // Cold-updated, bounded aggregate. A collision refuses only complete
+     // chain bypass; individual entries remain independently eligible.
+     struct ChainSleep {uintptr_t chain=0;DispatchEpoch::Token token=0;uint64_t count=0;};
+     std::array<ChainSleep,Capacity> chains_{};
+     DispatchEpoch::Token tableEpoch_=0;
+     bool epochConsistencyLost_=false;
+     void RefreshEpoch(DispatchEpoch::Token token)noexcept{
+         if(tableEpoch_==token)return;
+         entries_={};chains_={};sleeping_=0;tableEpoch_=token;epochConsistencyLost_=false;
+     }
+     static size_t ChainIndex(uintptr_t chain)noexcept{
+         return static_cast<size_t>((chain>>4)^(chain>>13))&(Capacity-1);
+     }
+     void ChangeSleep(const Entry& e,bool sleep)noexcept{
+         if(e.id.phase!=ObserverPhase::Before)return;
+         auto& c=chains_[ChainIndex(e.id.chain)];
+         if(c.token!=e.token||!c.chain){
+             if(!sleep)return;
+             c={e.id.chain,e.token,0};
+         }
+         // Never recycle a colliding chain slot within an epoch.
+         if(c.chain!=e.id.chain)return;
+         if(sleep)++c.count;
+         else if(c.count)--c.count;
+         else epochConsistencyLost_=true;
+     }
      bool Owner(uint64_t thread)const noexcept{return owner_&&thread==owner_;}
      static size_t Index(IndividualIdentity id)noexcept{
          // Direct-mapped bounded lookup; collision refuses only the affected
@@ -228,6 +254,7 @@ private:
      // the epoch before any mutation that can destroy/reuse a Context.
      Handle Bind(uint64_t thread,DispatchEpoch::Token token,IndividualIdentity id)noexcept{
          if(!Owner(thread)||!id||!epoch_.Matches(token))return 0;
+         RefreshEpoch(token);
          const auto slot=Index(id);auto& e=entries_[slot];
          if(e.handle&&epoch_.Matches(e.token))return e.id==id?e.handle:0;
          if(next_>=(std::numeric_limits<Handle>::max()/Capacity)-1)return 0;
@@ -240,6 +267,7 @@ private:
          auto* e=ByHandle(h);if(!e)return false;
          if(e->active!=active){
              if(active)--sleeping_;else ++sleeping_;
+             ChangeSleep(*e,!active);
              e->active=active;
          }
          return true;
@@ -247,8 +275,19 @@ private:
      bool Release(uint64_t thread,Handle h)noexcept{
          if(!Owner(thread))return false;
          auto* e=ByHandle(h);if(!e)return false;
-         if(!e->active)--sleeping_;
+         if(!e->active){--sleeping_;ChangeSleep(*e,false);}
          *e={};return true;
+     }
+     // Caller proves immutable membership until invalidation. Source CET
+     // uses the stable trampoline key, with append-only registration.
+     // A new/unknown Before changes live count; After can be woken by
+     // original execution, so its presence always prevents whole bypass.
+     bool CanBypassBefore(uint64_t thread,uintptr_t chain,uint64_t before,
+                          uint64_t after,uint64_t overrides,bool gc)const noexcept{
+         if(!Owner(thread)||!chain||!before||before>Capacity||after||overrides||gc||
+            epochConsistencyLost_||sleeping_<before)return false;
+         const auto& c=chains_[ChainIndex(chain)];
+         return c.chain==chain&&c.count==before&&epoch_.Matches(c.token);
      }
      bool CanSkip(uint64_t thread,IndividualIdentity id)const noexcept{
          if(!Owner(thread)||!id||!sleeping_)return false;
