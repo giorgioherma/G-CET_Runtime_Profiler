@@ -1013,7 +1013,7 @@ return Router
     Check(ZeroEngineObserverDemandSource.TryStage(ref observerBuild,true,out var integrated)==1&&integrated,
         "sole managed observer integration");
     var observerGenerated=observerBuild.Files.ToDictionary(p=>p.Key,p=>p.Value);
-    var emittedObserverScheduler=Encoding.UTF8.GetString(observerGenerated[ZeroEngineObserverDemandSource.SchedulerPath]);
+    var emittedObserverScheduler=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.SchedulerPath]);
     string ObserverLf(string value)=>value.Replace("\r\n","\n",StringComparison.Ordinal);
     var currentLf=ObserverLf(emittedObserverScheduler);
     var currentHelper=ObserverLf(ZeroEngineObserverDemandSource.SchedulerHelper);
@@ -1023,10 +1023,10 @@ return Router
     // Exercise the full production stage from an earlier generated
     // controller. Compare the entire normalized output, not a second
     // disconnected invocation of one helper on a fixture.
-    var generatedHost=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.InitPath]);
-    var generatedRouter=Encoding.UTF8.GetString(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]);
+    var observerUpgradeHost=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.InitPath]);
+    var observerUpgradeRouter=Encoding.UTF8.GetString(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]);
     var prior=currentLf.Replace(currentHelper,priorHelper,StringComparison.Ordinal);
-    var priorBuild=ObserverFramework(generatedHost,generatedRouter,prior);
+    var priorBuild=ObserverFramework(observerUpgradeHost,observerUpgradeRouter,prior);
     Check(ZeroEngineObserverDemandSource.TryStage(ref priorBuild,true,out var priorIntegrated)==1&&priorIntegrated&&
         ObserverLf(Encoding.UTF8.GetString(priorBuild.Files[ZeroEngineDemandSource.SchedulerPath]))==currentLf&&
         priorBuild.Files[ZeroEngineDemandSource.InitPath].SequenceEqual(observerGenerated[ZeroEngineDemandSource.InitPath])&&
@@ -1036,14 +1036,14 @@ return Router
         .Replace("    schedule = schedule or Scheduler.NextTick\n","",StringComparison.Ordinal)
         .Replace("schedule({owner=","Scheduler.NextTick({owner=",StringComparison.Ordinal);
     var older=prior.Replace(priorHelper,legacyHelper,StringComparison.Ordinal);
-    var olderBuild=ObserverFramework(generatedHost,generatedRouter,older);
+    var olderBuild=ObserverFramework(observerUpgradeHost,observerUpgradeRouter,older);
     Check(ZeroEngineObserverDemandSource.TryStage(ref olderBuild,true,out priorIntegrated)==1&&priorIntegrated&&
         ObserverLf(Encoding.UTF8.GetString(olderBuild.Files[ZeroEngineDemandSource.SchedulerPath]))==currentLf&&
         olderBuild.Files[ZeroEngineDemandSource.InitPath].SequenceEqual(observerGenerated[ZeroEngineDemandSource.InitPath])&&
         olderBuild.Files[ZeroEngineObserverDemandSource.RouterPath].SequenceEqual(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]),
         "older observer helper upgrades to the same complete composed output");
     var customized=prior.Replace("local function mirror()","local function mirror()\n        print('author custom work')",StringComparison.Ordinal);
-    var customizedBuild=ObserverFramework(generatedHost,generatedRouter,customized);
+    var customizedBuild=ObserverFramework(observerUpgradeHost,observerUpgradeRouter,customized);
     Check(ZeroEngineObserverDemandSource.TryStage(ref customizedBuild,true,out priorIntegrated)==0&&!priorIntegrated&&
         Encoding.UTF8.GetString(customizedBuild.Files[ZeroEngineDemandSource.SchedulerPath])==customized,
         "unknown helper drift must not be overwritten");
