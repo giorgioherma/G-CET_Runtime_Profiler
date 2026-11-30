@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <intrin.h>
 #include "CETStacklessGate.hpp"
+#include "CETObserverInvocation.hpp"
 #include <array>
 #include <iostream>
 #include <new>
@@ -175,7 +176,49 @@ void IndividualLoop(){
     std::cout<<"Emitted individual guard: 36 -> 3 callback invocations, shared marshalling not eliminated (synthetic fixture) PASS\n";
     data->~MultiData();VirtualFree(p,0,MEM_RELEASE);
 }
+struct ColdProbeArgs {
+    uintptr_t image,chain;
+    BeforeInvocationFrame frame;
+    BeforeFrameResult result{};
+};
+__declspec(noinline) uintptr_t ColdProbe(ColdProbeArgs* a){
+    a->result=CaptureBeforeInvocation(a->image,a->frame,a->chain);
+    return a->result.iterator;
+}
+void ColdInvocationFrame(){
+    auto* p=static_cast<uint8_t*>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
+    Check(p!=nullptr,"cold frame arena");
+    // Preserve RSI, allocate actual Win64 shadow space + chain slot.
+    // RCX=chain, RDX=iterator, R8=probe. Call into real C++ unwinder.
+    const uint8_t code[]={0x56,0x48,0x83,0xec,0x30,
+        0x48,0x8b,0xf2,0x48,0x89,0x4c,0x24,0x28,0x49,0x8b,0xc8,
+        0x48,0xb8,0,0,0,0,0,0,0,0,0xff,0xd0,
+        0x48,0x83,0xc4,0x30,0x5e,0xc3};
+    std::memcpy(p,code,sizeof(code));
+    const auto fn=reinterpret_cast<uintptr_t>(&ColdProbe);
+    std::memcpy(p+18,&fn,8);
+    // UWOP_ALLOC_SMALL 48; UWOP_PUSH_NONVOL RSI. Both prologue ops proved.
+    const uint8_t unwind[]={1,5,2,0,5,0x52,1,0x60};
+    std::memcpy(p+128,unwind,sizeof(unwind));
+    RUNTIME_FUNCTION function{0,static_cast<DWORD>(sizeof(code)),128};
+    DWORD old=0;Check(VirtualProtect(p,4096,PAGE_EXECUTE_READ,&old)!=0,"cold frame RX");
+    Check(FlushInstructionCache(GetCurrentProcess(),p,4096)!=0,"cold frame flush");
+    Check(RtlAddFunctionTable(&function,1,reinterpret_cast<DWORD64>(p))!=0,"cold frame unwind table");
+    using Invoke=uintptr_t(*)(uintptr_t,uintptr_t,ColdProbeArgs*);
+    auto invoke=reinterpret_cast<Invoke>(p);
+    ColdProbeArgs a{reinterpret_cast<uintptr_t>(p),0x1000,{0,static_cast<uint32_t>(sizeof(code)),128,0x28,{28,28}}};
+    Check(invoke(0x1000,0x4008,&a)==0x4008&&a.result.status==BeforeFrameStatus::Found,"actual unwind recovers iterator and saved chain");
+    Check(invoke(0x2000,0x4008,&a)==0&&a.result.status==BeforeFrameStatus::WrongChain,"wrong innermost chain refused");
+    a.frame.returns={29,29};
+    Check(invoke(0x1000,0x4008,&a)==0&&a.result.status==BeforeFrameStatus::WrongInvocation,"unapproved return address refused");
+    a.frame.returns={28,28};a.frame.unwind=132;
+    Check(invoke(0x1000,0x4008,&a)==0&&a.result.status==BeforeFrameStatus::UnsupportedFrame,"foreign unwind layout refused");
+    Check(RtlDeleteFunctionTable(&function)!=0,"cold frame unwind retirement");
+    VirtualFree(p,0,MEM_RELEASE);
+    std::cout<<"Cold real Windows unwind: exact iterator, chain, invocation and frame refusal PASS\n";
+}
 int main(){
+    ColdInvocationFrame();
     IndividualLoop();
     Check(__readgsqword(0x48)==GetCurrentThreadId(),"TEB owner thread identity");
     Arena a;Check(a.p!=nullptr,"allocate research gate arena");

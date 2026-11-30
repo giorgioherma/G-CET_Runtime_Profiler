@@ -65,6 +65,22 @@ inline constexpr DispatchImageLayout PinnedProfilerImage{
          {0x41,0x80,0x7e,0x70,0,0x0f,0x85,0xea,0x07,0,0}}
     }}
 };
+// Matched ExecuteChain frame and actual protected Lua invocation return
+// sites. These are admission data for cold stack discovery, not skip edges.
+struct BeforeInvocationFrame {
+    uint32_t start,end,unwind,chainStackOffset;
+    std::array<uint32_t,2> returns;
+};
+inline constexpr BeforeInvocationFrame OfficialBeforeFrame{
+    0x1092d0,0x109fab,0x675380,0x68,{0x109462,0x1094ec}
+};
+inline constexpr BeforeInvocationFrame PinnedProfilerBeforeFrame{
+    0x1147e0,0x11545a,0x6ce410,0x58,{0x114909,0x11494a}
+};
+inline constexpr const BeforeInvocationFrame* BeforeFrame(ImageKind kind)noexcept{
+    return kind==ImageKind::Official?&OfficialBeforeFrame:
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerBeforeFrame:nullptr;
+}
 inline constexpr const DispatchImageLayout* ImageLayout(ImageKind kind) noexcept {
     return kind==ImageKind::Official?&OfficialImage:
            kind==ImageKind::PinnedProfiler104?&PinnedProfilerImage:nullptr;

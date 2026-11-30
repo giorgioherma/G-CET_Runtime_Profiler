@@ -79,8 +79,26 @@ static void MultipleSole(){
     Check(hc&&hc!=ha&&hc!=hb&&m.SetDemand(2,hc,false),"slot safely reused after locked Clear");
     Check(!m.SetDemand(2,ha,true)&&!m.Release(2,hb)&&m.CanBypass(3,collision),"stale handles cannot affect new identity");
 }
+static void ExactBeforeMembership(){
+    std::array<std::byte,CompiledChainView::Size> bytes{};
+    auto word=[&](size_t at,uintptr_t value){std::memcpy(bytes.data()+at,&value,sizeof(value));};
+    word(0,0x2000);word(8,0x3000);word(24,0x4000);word(32,0x4010);word(40,0x4020);
+    word(56,0x5000);word(64,0x5008);word(72,0x5010);
+    auto view=CompiledChainView::ReadBefore(0x1000,bytes);
+    Check(static_cast<bool>(view),"mixed Before identity with After");
+    unsigned reads=0;
+    auto read=[&](uintptr_t at,uintptr_t& value)noexcept{++reads;value=at==0x4000?0x6000:0x7000;return true;};
+    Check(CompiledChainView::ReadBeforeContext(view,0x4008,read)==0x7000&&reads==1,"exact actual iterator, not first subscriber");
+    for(auto invalid:{uintptr_t{0x3ff8},uintptr_t{0x4001},uintptr_t{0x4010},uintptr_t{0x5000}})
+        Check(!CompiledChainView::ReadBeforeContext(view,invalid,read)&&reads==1,"foreign iterator never dereferenced");
+    bytes[CompiledChainView::GC]=std::byte{1};
+    Check(!CompiledChainView::ReadBefore(0x1000,bytes),"GC obligation refused");
+    bytes[CompiledChainView::GC]=std::byte{0};
+    word(88,0x8000);word(96,0x8008);word(104,0x8010);
+    Check(!CompiledChainView::ReadBefore(0x1000,bytes),"Override obligation refused");
+}
 int main(){
-    CrossThreadSole();MultipleSole();
+    CrossThreadSole();MultipleSole();ExactBeforeMembership();
     DispatchEpoch epoch;
     constexpr uint64_t owner=17,foreign=18;
     constexpr uintptr_t chain=0x1000;

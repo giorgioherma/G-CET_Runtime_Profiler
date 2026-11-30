@@ -567,6 +567,66 @@ def branch_proof(pe, matches, layouts):
     return result
 
 
+def prove_before_invocation_frame(pe, pdb, ins, start, end, unwind, profiler=False):
+    """Prove cold exact-frame descriptors against compiled PE/PDB evidence.
+
+    Not permission to skip a loop. The two protected invocation return
+    sites, preserved iterator and saved chain are independent of gate code.
+    """
+    from capstone import CS_AC_WRITE, CS_GRP_CALL
+    from capstone.x86_const import X86_OP_MEM, X86_OP_IMM, X86_REG_RSP, X86_REG_RBP
+    by = {i.address:i for i in ins}
+    if profiler:
+        expected=(0x1147e0,0x11545a,0x6ce410)
+        save, slot, first, tail = 0x114823,0x58,0x1148e0,0x114a96
+        calls, callee = (0x114904,0x114945),0xa7860
+        setup=(0x1148c8, "488b7318")
+        savebytes="48894c2458"
+    else:
+        expected=(0x1092d0,0x109fab,0x675380)
+        save, slot, first, tail = 0x109313,0x68,0x1093e0,0x10961c
+        calls, callee = (0x10945d,0x1094e7),0x54df00
+        setup=(0x1093bd, "488b7718")
+        savebytes="48894c2468"
+    require((start,end,unwind)==expected,"mixed Before frame extent or unwind changed")
+    require(by[save].bytes.hex()==savebytes and by[setup[0]].bytes.hex()==setup[1],
+            "mixed Before chain or iterator origin changed")
+    require(by[tail].bytes.hex()=="4883c608","mixed Before iterator step changed")
+    # RSI and RSP remain stable at both actual callback return PCs.
+    # RBP is RSP+0x100 in both matched frames; check direct stack aliases.
+    for x in ins:
+        if not first<=x.address<tail:
+            continue
+        _,writes=x.regs_access()
+        require(not {"rsi","esi","si","sil","rsp","esp","sp","spl"}.intersection(x.reg_name(r) for r in writes
+                if not (x.group(CS_GRP_CALL) and x.reg_name(r) in ("rsp","esp","sp","spl"))),
+                "mixed Before frame register changed")
+        for op in x.operands:
+            if op.type==X86_OP_MEM and op.access & CS_AC_WRITE and op.mem.base in (X86_REG_RSP,X86_REG_RBP):
+                offset=op.mem.disp+(0x100 if op.mem.base==X86_REG_RBP else 0)
+                require(offset+op.size<=slot or offset>=slot+8,"mixed Before chain slot overwritten")
+    returns=[]
+    for at in calls:
+        x=by[at]
+        require(x.group(CS_GRP_CALL) and x.operands[0].type==X86_OP_IMM and x.operands[0].imm==callee,
+                "mixed Before protected call changed")
+        returns.append(hex(x.address+x.size))
+    # Matched PDB symbol of the protected invocation itself (official
+    # lua_pcall, pinned sol protected_function wrapper calling lua_pcall).
+    names=[]
+    for name,section,offset in pdb.public_records(pe):
+        if 1<=section<=len(pe.sections) and pe.sections[section-1][2]+offset==callee:
+            names.append(name)
+    require(any("lua_pcall" in name for name in names) if not profiler else
+            any("protected_function" in name for name in names),
+            "mixed Before protected invocation symbol not proven")
+    result={"frame":[hex(start),hex(end)],"unwind":hex(unwind),"chain_stack_offset":hex(slot),
+            "iterator":"rsi","before_returns":returns,"protected_invocation":names[:8],
+            "scope":"COLD_FRAME_IDENTITY_ONLY; live JIT unwind and skip admission not proven"}
+    print("MIXED BEFORE FRAME PROOF:",json.dumps(result),flush=True)
+    return result
+
+
 def observer_loop_evidence(pe, matches, layouts, pdb):
     """Locate actual observer callback loop evidence in the matched binary.
 
@@ -696,7 +756,9 @@ def observer_loop_evidence(pe, matches, layouts, pdb):
     print("BEFORE LOOP NEIGHBORHOOD:",json.dumps({
         "entry_setup":[describe(x) for x in ins if start<=x.address<0x1093e0],
         "loop_exit":[describe(x) for x in ins if 0x10962b<=x.address<0x109720]}),flush=True)
+    frame_proof=prove_before_invocation_frame(pe,pdb,ins,start,end,unwind)
     return {"entry_path":[hex(x) for x in path],
+            "before_invocation_frame":frame_proof,
             "body_extent":[hex(start),hex(end)],"unwind_rva":hex(unwind),
             "before_offset":chain["fields"]["Before"]["offset"],
             "after_offset":chain["fields"]["After"]["offset"],

@@ -4,6 +4,7 @@
 #include "CETGuardTransaction.hpp"
 #include "CETStacklessGate.hpp"
 #include "CETObserverIslands.hpp"
+#include "CETObserverInvocation.hpp"
 #include <windows.h>
 #include <atomic>
 #include <array>
@@ -73,7 +74,8 @@ bool Root(Session& s) noexcept {
     return s.layout&&InspectOwnerSnapshot(s.cet.h,s.layout->kind)==OwnerStatus::ReadySnapshot&&
            Read(base+s.layout->rootSlot,value)&&value==s.root;
 }
-bool Target(Session& s,const SoleBeforeIdentity& id,uintptr_t& parent,uint64_t& name)noexcept {
+template<class Identity>
+bool Target(Session& s,const Identity& id,uintptr_t& parent,uint64_t& name)noexcept {
     if(!id||id.scripting!=s.root+OwnerLayout::ScriptingOffset)return false;
     return Read(id.trampoline+8,name)&&Read(id.trampoline+0xb0,parent)&&parent&&name;
 }
@@ -105,6 +107,30 @@ SoleBeforeIdentity Chain(const void* chain)noexcept {
     return CompiledChainView::Read(reinterpret_cast<uintptr_t>(chain),bytes,
                                   [](uintptr_t at,uintptr_t& out)noexcept{return Read(at,out);});
 }
+BeforeChainIdentity BeforeChain(const void* chain)noexcept{
+    std::array<std::byte,CompiledChainView::Size> bytes{};
+    if(!Read(reinterpret_cast<uintptr_t>(chain),bytes))return {};
+    return CompiledChainView::ReadBefore(reinterpret_cast<uintptr_t>(chain),bytes);
+}
+// Cold exact mixed-context discovery only. Until actual loop gates have
+// their independent live admission proof, never publish sleep from here.
+void ProbeMixedBefore(Session& s,const void* chain,uintptr_t expectedParent,uint64_t expectedName)noexcept{
+    const auto view=BeforeChain(chain);
+    uintptr_t parent=0;uint64_t name=0;
+    if(!Target(s,view,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
+        Status("mixed-before-target-refused");return;
+    }
+    const auto* frame=BeforeFrame(s.layout->kind);
+    if(!frame){Status("mixed-before-frame-layout-refused");return;}
+    const auto found=CaptureBeforeInvocation(reinterpret_cast<uintptr_t>(s.cet.h),*frame,view.chain);
+    if(found.status!=BeforeFrameStatus::Found){
+        std::snprintf(observerStatus,sizeof(observerStatus),"mixed-before-frame-refused code=%u",
+                      static_cast<unsigned>(found.status));return;
+    }
+    const auto context=CompiledChainView::ReadBeforeContext(view,found.iterator,
+        [](uintptr_t address,uintptr_t& value)noexcept{return Read(address,value);});
+    Status(context?"mixed-before-context-proven-skip-not-installed":"mixed-before-iterator-refused");
+}
 // Keep C++ mutex RAII in a separate function from the Windows SEH
 // callback scope. MSVC /EHsc rejects destructible locals in __try.
 bool PendingTarget(Session& s,uintptr_t parent,uint64_t name)noexcept{
@@ -124,18 +150,14 @@ bool ExecuteScope(const void* chain,void* lock,void* context,void* args,void* re
     // Only the existing armed discovery path reaches here; no extra reads
     // or logging in ordinary OnAction dispatch.
     const auto id=Chain(chain);
-    if(!id){
-        discoveryStatus="chain not sole Before (or GC/layout refused)";
-        return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
-    }
     uintptr_t parent=0;uint64_t name=0;
-    if(!Target(*s,id,parent,name)){
+    if(!(id?Target(*s,id,parent,name):Target(*s,BeforeChain(chain),parent,name))){
         discoveryStatus="target RTTI or scripting identity mismatch";
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     }
     if(!PendingTarget(*s,parent,name))
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
-    discoveryStatus="exact sole Before scope entered";
+    discoveryStatus=id?"exact sole Before scope entered":"mixed Before cold discovery scope entered";
     const void* previous=currentChain;
     s->scopes.fetch_add(1,std::memory_order_acq_rel);
     currentChain=chain;
@@ -400,6 +422,10 @@ int32_t BindObserverTarget(uintptr_t expectedParent,uint64_t expectedName)noexce
         Status(discoveryStatus);return 0;
     }
     const auto id=Chain(currentChain);
+    if(!id){
+        ProbeMixedBefore(*s,currentChain,expectedParent,expectedName);
+        return 0; // diagnostic only; existing Lua fallback remains authoritative
+    }
     uintptr_t parent=0;uint64_t name=0;
     if(!Target(*s,id,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
         Status("bind-current-chain-identity-refused");return 0;
