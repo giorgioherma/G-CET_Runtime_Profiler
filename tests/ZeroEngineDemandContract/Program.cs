@@ -1013,6 +1013,31 @@ return Router
     Check(ZeroEngineObserverDemandSource.TryStage(ref observerBuild,true,out var integrated)==1&&integrated,
         "sole managed observer integration");
     var observerGenerated=observerBuild.Files.ToDictionary(p=>p.Key,p=>p.Value);
+    var newObserverScheduler=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.SchedulerPath]);
+    Check(ZeroEngineDemandSource.TryScheduler(scheduler,out var upgradedScheduler)&&
+        upgradedScheduler==newObserverScheduler,"direct canonical observer scheduler");
+    var previousStart=newObserverScheduler.IndexOf(ZeroEngineObserverDemandSource.Marker,StringComparison.Ordinal);
+    var previousEnd=newObserverScheduler.IndexOf("Scheduler.Demand = demand",previousStart,StringComparison.Ordinal);
+    Check(previousStart>=0&&previousEnd>previousStart,"observer helper boundary");
+    var priorHelper=ZeroEngineObserverDemandSource.PreviousSchedulerHelper.Replace("\r\n","\n");
+    var currentLf=newObserverScheduler.Replace("\r\n","\n");
+    previousStart=currentLf.IndexOf(ZeroEngineObserverDemandSource.Marker,StringComparison.Ordinal);
+    previousEnd=currentLf.IndexOf("Scheduler.Demand = demand",previousStart,StringComparison.Ordinal);
+    // Preserve all surrounding generator output, including indentation on
+    // the Scheduler export. Replace only the previous owned helper.
+    var endOfHelper=currentLf.LastIndexOf('\n',previousEnd-1)+1;
+    var prior=currentLf[..previousStart]+priorHelper+"\n"+currentLf[endOfHelper..];
+    Check(ZeroEngineObserverDemandSource.TryScheduler(prior,out var priorUpgraded)&&priorUpgraded==currentLf,
+        "existing v1 helper upgrades once without replacing other code");
+    var legacyHelper=priorHelper.Replace("setEntry, schedule)","setEntry)")
+        .Replace("    schedule = schedule or Scheduler.NextTick\n","")
+        .Replace("schedule({owner=","Scheduler.NextTick({owner=");
+    var older=prior.Replace(priorHelper,legacyHelper,StringComparison.Ordinal);
+    Check(ZeroEngineObserverDemandSource.TryScheduler(older,out var olderUpgraded)&&olderUpgraded==currentLf,
+        "older observer helper upgrades to same controller");
+    Check(!ZeroEngineObserverDemandSource.TryScheduler(prior.Replace("local function mirror()",
+        "local function mirror()\n        print('author custom work')"),out _),
+        "unknown helper drift must not be overwritten");
     Check(ZeroEngineObserverDemandSource.TryStage(ref observerBuild,true,out integrated)==0&&integrated&&
         observerGenerated.All(p=>p.Value.SequenceEqual(observerBuild.Files[p.Key])),
         "observer repeat generation must be byte-identical");
@@ -1065,6 +1090,11 @@ return Router
             using var process=Process.Start(psi)!;process.WaitForExit();
             Check(process.ExitCode==0,"generated observer execution failed: "+scenario);
         }
+        var multi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+        multi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteMultipleObservers.lua");
+        multi.ArgumentList.Add(Path.Combine(observerDir,"0-Engine"));
+        using var multiProcess=Process.Start(multi)!;multiProcess.WaitForExit();
+        Check(multiProcess.ExitCode==0,"generated multi-target observer mirror");
     }
     // Legacy notification path uses the same scheduler and native gate.
     var legacyHost=privateSource?host:File.ReadAllText("tests/ZeroEngineDemandContract/LegacyPlayerActionFixture.lua");

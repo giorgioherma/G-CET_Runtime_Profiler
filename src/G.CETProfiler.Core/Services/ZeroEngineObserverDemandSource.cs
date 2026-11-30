@@ -189,8 +189,11 @@ internal static class ZeroEngineObserverDemandSource
         {
             if(Count(candidate,NL(candidate,SchedulerHelper))!=1)
             {
-                var old=NL(candidate,LegacySchedulerHelper);
-                if(Count(candidate,old)!=1)return false;
+                var previous=NL(candidate,PreviousSchedulerHelper);
+                var legacy=NL(candidate,LegacySchedulerHelper);
+                var old=Count(candidate,previous)==1?previous:
+                    Count(candidate,legacy)==1?legacy:null;
+                if(old==null)return false;
                 candidate=candidate.Replace(old,NL(candidate,SchedulerHelper),StringComparison.Ordinal);
             }
         }
@@ -582,11 +585,11 @@ end
     // One event-owned lane, not a recurring job. The original router still
     // prepares on its first idle transition. Legacy notifications can start
     // idle and use the host's canonical scheduler activation wrapper.
-    private static string LegacySchedulerHelper => SchedulerHelper.Replace("\r\n","\n",StringComparison.Ordinal)
+    private static string LegacySchedulerHelper => PreviousSchedulerHelper.Replace("\r\n","\n",StringComparison.Ordinal)
         .Replace("setEntry, schedule)", "setEntry)", StringComparison.Ordinal)
         .Replace("    schedule = schedule or Scheduler.NextTick\n", "", StringComparison.Ordinal)
         .Replace("schedule({owner=", "Scheduler.NextTick({owner=", StringComparison.Ordinal);
-    private const string SchedulerHelper = """
+    internal const string PreviousSchedulerHelper = """
 -- G-CET native observer demand v1
 function demand.OwnObserver(klass, method, setEntry, schedule)
     schedule = schedule or Scheduler.NextTick
@@ -648,4 +651,109 @@ function demand.OwnObserver(klass, method, setEntry, schedule)
     end}
 end
 """;
+    // Existing Lua demand is authoritative. This only transports each
+    // independent lane's already-computed activation to the native gate.
+    private const string SchedulerHelper = """
+-- G-CET native observer demand v1
+local __gcetObserverLaneId = 0
+local __gcetLegacyObserverClaimed = false
+function demand.OwnObserver(klass, method, setEntry, schedule)
+    schedule = schedule or Scheduler.NextTick
+    __gcetObserverLaneId = __gcetObserverLaneId + 1
+    local laneId = __gcetObserverLaneId
+    local active, attempted, prepared, handle = true, false, false, 0
+    local pending, native, scoped, cancelled, targetClass, targetMethod
+    local function retireLegacy()
+        schedule({owner="0-Engine", id="observer-retire:"..laneId, pause="never", clock="real"},
+            function() pcall(native.retire) end)
+    end
+    local function fallback()
+        setEntry(nil)
+        if pending then pending.Cancel(); pending = nil end
+        if native and handle ~= 0 then
+            local ok = pcall(native.release, handle)
+            -- A returned false means the unique handle is stale/refused
+            -- and cannot authorize another lane. An exception is uncertain:
+            -- fail open immediately through the existing global safety stop.
+            if scoped and not ok then pcall(native.retire) end
+        elseif scoped and prepared then
+            pcall(native.cancelTarget, targetClass, targetMethod)
+        end
+        handle = 0
+        if prepared then
+            prepared = false
+            if not scoped then retireLegacy() end
+        end
+    end
+    local function mirror()
+        local ok, value = pcall(native.set, handle, active)
+        if not ok or value ~= true then fallback() end
+    end
+    local function bind()
+        setEntry(nil)
+        if cancelled or not prepared then return end
+        local ok, value
+        if scoped then
+            ok, value = pcall(native.bindTarget, targetClass, targetMethod)
+        else
+            ok, value = pcall(native.bind)
+        end
+        if not ok or type(value) ~= "number" or value <= 0 then fallback(); return end
+        handle = value
+        if not active then mirror() end
+    end
+    local function prepare()
+        pending = nil
+        if cancelled or active or attempted then return end
+        attempted = true
+        local ok, api = pcall(function()
+            return {prepare=Game.GCETObserverPrepare, bind=Game.GCETObserverBind,
+                bindTarget=Game.GCETObserverBindTarget, cancelTarget=Game.GCETObserverCancelTarget,
+                set=Game.GCETObserverSetDemand, release=Game.GCETObserverRelease,
+                retire=Game.GCETObserverRetire}
+        end)
+        if not ok then return end
+        for _, name in ipairs({"prepare","bind","set","release","retire"}) do
+            if type(api[name]) ~= "function" then return end
+        end
+        scoped = type(api.bindTarget) == "function" and type(api.cancelTarget) == "function"
+        if (type(api.bindTarget) == "function") ~= (type(api.cancelTarget) == "function") then return end
+        if not scoped then
+            -- Old #119/legacy ABI is single-target. Never let two lanes
+            -- share a handle or retire another lane on that older DLL.
+            if __gcetLegacyObserverClaimed then return end
+            __gcetLegacyObserverClaimed = true
+        end
+        native = api
+        local accepted, result = pcall(function()
+            targetClass, targetMethod = CName.new(klass), CName.new(method)
+            return native.prepare(targetClass, targetMethod)
+        end)
+        if accepted and result == true then
+            prepared = true
+            setEntry(bind)
+        end
+    end
+    return {
+        SetActive=function(value)
+            if cancelled then return end
+            value = value == true
+            if active == value then return end
+            active = value
+            if handle ~= 0 then mirror()
+            elseif active then
+                if pending then pending.Cancel(); pending = nil end
+            elseif not attempted and not pending then
+                pending = schedule({owner="0-Engine", id="observer-prepare:"..laneId, pause="never", clock="real"}, prepare)
+            end
+        end,
+        Cancel=function()
+            if cancelled then return end
+            cancelled = true
+            fallback()
+        end
+    }
+end
+""";
+
 }
