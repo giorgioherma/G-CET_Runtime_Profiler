@@ -150,9 +150,8 @@ public:
         constexpr auto chain=id+offsetof(IndividualIdentity,chain);
         constexpr auto context=id+offsetof(IndividualIdentity,context);
         constexpr auto phase=id+offsetof(IndividualIdentity,phase);
-        constexpr auto token=offsetof(Entry,token),handle=offsetof(Entry,handle),active=offsetof(Entry,active);
-        static_assert(active<=127&&token<=127&&handle<=127&&context<=127&&chain<=127&&phase<=127);
-        const auto owner=reinterpret_cast<uintptr_t>(&bindings.OwnerWord());
+        constexpr auto token=offsetof(Entry,token),authorized=offsetof(Entry,sleeping);
+        static_assert(authorized<=127&&token<=127&&context<=127&&chain<=127&&phase<=127);
         const auto sleeping=reinterpret_cast<uintptr_t>(&bindings.SleepingWord());
         const auto table=reinterpret_cast<uintptr_t>(bindings.Entries().data());
         const auto ep=reinterpret_cast<uintptr_t>(&epoch.EpochWord());
@@ -160,7 +159,6 @@ public:
         // Original Context load. Only RAX and RCX are scratch; the emitted
         // fallback replays the exact original EAX load before resuming.
         Bytes({0x48,0x8b,0x3e}); // mov rdi,[rsi]
-        Bytes({0x65,0x48,0x8b,0x04,0x25,0x48,0,0,0});CmpState(owner);NE();
         CmpZero(sleeping,true);E();
         CmpZero(depth,true);NE();
         // Same direct-mapped index as IndividualObserverBindings::Index
@@ -171,15 +169,18 @@ public:
         Bytes({0x25});Dword(static_cast<uint32_t>(Capacity-1));
         Bytes({0x48,0x6b,0xc0,static_cast<uint8_t>(sizeof(Entry))});
         Bytes({0x48,0x8d,0x0d});Rip(table);Bytes({0x48,0x01,0xc8});
+        // Acquire-published sleep precedes any immutable identity read.
+        Bytes({0x48,0x83,0x78,static_cast<uint8_t>(authorized),0});E();
         Bytes({0x48,0x39,0x78,static_cast<uint8_t>(context)});NE();
         Bytes({0x48,0x8b,0x4c,0x24,0x68});
         Bytes({0x48,0x39,0x48,static_cast<uint8_t>(chain)});NE();
         Bytes({0x80,0x78,static_cast<uint8_t>(phase),0});NE();
-        Bytes({0x48,0x83,0x78,static_cast<uint8_t>(handle),0});E();
-        Bytes({0x80,0x78,static_cast<uint8_t>(active),0});NE();
         Bytes({0x48,0x8b,0x0d});Rip(ep);
         Bytes({0x48,0x39,0x48,static_cast<uint8_t>(token)});NE();
         CmpZero(depth,true);NE();
+        // Final authorization is the decision point. A completed wake on
+        // another thread or in an earlier callback must remain visible.
+        Bytes({0x48,0x83,0x78,static_cast<uint8_t>(authorized),0});E();
         // Skip BEFORE any callback temporary or Lua stack object is made.
         // Original iterator advance overwrites flags; conditional tails
         // avoid the Windows x64 epilogue interpretation of a bare JMP.

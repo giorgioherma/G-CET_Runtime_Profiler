@@ -240,6 +240,9 @@ using LiveObserverBinding=ObserverBindingTable<64>;
      bool operator==(const IndividualIdentity&)const=default;
      explicit operator bool()const noexcept{return chain&&context;}
  };
+ // The same cross-thread sleep publication contract as the live sole-Before
+ // table. Immutable identity storage is retained until the actual exclusive
+ // CET Clear boundary. Neither individual dispatch nor aggregate reads lock.
  template<size_t Capacity=256>
  class IndividualObserverBindings {
      static_assert(Capacity>=2 && (Capacity&(Capacity-1))==0);
@@ -247,105 +250,154 @@ using LiveObserverBinding=ObserverBindingTable<64>;
      using Handle=uint64_t;
      struct Entry {
          IndividualIdentity id{};
-         DispatchEpoch::Token token=0;
-         Handle handle=0;
-         bool active=true;
+         std::atomic<DispatchEpoch::Token> token{0};
+         std::atomic<Handle> sleeping{0};
      };
  private:
      const DispatchEpoch& epoch_;
-     const uint64_t owner_;
      std::array<Entry,Capacity> entries_{};
+     std::array<Handle,Capacity> handles_{};
+     mutable std::mutex control_;
      Handle next_=0;
-     uint64_t sleeping_=0;
-     // Cold-updated, bounded aggregate. A collision refuses only complete
-     // chain bypass; individual entries remain independently eligible.
-     struct ChainSleep {uintptr_t chain=0;DispatchEpoch::Token token=0;uint64_t count=0;};
+     std::atomic<uint64_t> sleeping_{0};
+     // All aggregate changes are serialized on the cold control path. A
+     // reader takes one bounded sequence snapshot; overlapping mutation is
+     // a stock fallback, never a retry or a dispatcher lock.
+     struct ChainSleep {
+         std::atomic<uintptr_t> chain{0};
+         std::atomic<DispatchEpoch::Token> token{0};
+         std::atomic<uint64_t> count{0};
+     };
      std::array<ChainSleep,Capacity> chains_{};
      DispatchEpoch::Token tableEpoch_=0;
-     bool epochConsistencyLost_=false;
-     void RefreshEpoch(DispatchEpoch::Token token)noexcept{
-         if(tableEpoch_==token)return;
-         entries_={};chains_={};sleeping_=0;tableEpoch_=token;epochConsistencyLost_=false;
-     }
+     std::atomic<uint64_t> revision_{0};
+     std::atomic<bool> epochConsistencyLost_{false};
+     struct Mutation {
+         std::atomic<uint64_t>& revision;
+         explicit Mutation(std::atomic<uint64_t>& value)noexcept:revision(value){
+             revision.fetch_add(1);
+         }
+         ~Mutation(){revision.fetch_add(1);}
+     };
      static size_t ChainIndex(uintptr_t chain)noexcept{
          return static_cast<size_t>((chain>>4)^(chain>>13))&(Capacity-1);
      }
-     void ChangeSleep(const Entry& e,bool sleep)noexcept{
-         if(e.id.phase!=ObserverPhase::Before)return;
-         auto& c=chains_[ChainIndex(e.id.chain)];
-         if(c.token!=e.token||!c.chain){
-             if(!sleep)return;
-             c={e.id.chain,e.token,0};
-         }
-         // Never recycle a colliding chain slot within an epoch.
-         if(c.chain!=e.id.chain)return;
-         if(sleep)++c.count;
-         else if(c.count)--c.count;
-         else epochConsistencyLost_=true;
-     }
-     bool Owner(uint64_t thread)const noexcept{return owner_&&thread==owner_;}
      static size_t Index(IndividualIdentity id)noexcept{
-         // Direct-mapped bounded lookup; collision refuses only the affected
-         // binding. No probing, allocation or chain-wide search on dispatch.
          auto h=(id.context>>4)^(id.chain>>4)^(id.context>>13);
          h^=static_cast<uint64_t>(id.phase)*0x9e3779b97f4a7c15ull;
          return static_cast<size_t>(h)&(Capacity-1);
      }
+     void ResetAuthorization(DispatchEpoch::Token token)noexcept{
+         for(size_t i=0;i<Capacity;++i){
+             entries_[i].sleeping.store(0,std::memory_order_release);
+             entries_[i].token.store(0,std::memory_order_relaxed);
+             handles_[i]=0;
+             chains_[i].count.store(0);
+             chains_[i].token.store(0);
+             chains_[i].chain.store(0);
+         }
+         sleeping_.store(0);tableEpoch_=token;epochConsistencyLost_.store(false);
+     }
+     void RefreshEpoch(DispatchEpoch::Token token)noexcept{
+         if(tableEpoch_!=token)ResetAuthorization(token);
+     }
+     void ChangeSleep(const Entry& e,bool sleep)noexcept{
+         if(e.id.phase!=ObserverPhase::Before)return;
+         auto& c=chains_[ChainIndex(e.id.chain)];
+         const auto token=e.token.load(std::memory_order_relaxed);
+         if(c.token.load()!=token||!c.chain.load()){
+             if(!sleep)return;
+             c.chain.store(e.id.chain);c.token.store(token);c.count.store(0);
+         }
+         // Never recycle a colliding aggregate slot within an epoch.
+         if(c.chain.load()!=e.id.chain)return;
+         if(sleep)c.count.fetch_add(1);
+         else if(c.count.load())c.count.fetch_sub(1);
+         else epochConsistencyLost_.store(true);
+     }
      Entry* ByHandle(Handle h)noexcept{
          if(!h)return nullptr;
-         auto& e=entries_[h&(Capacity-1)];
-         return e.handle==h&&epoch_.Matches(e.token)?&e:nullptr;
+         const auto i=h&(Capacity-1);
+         auto& e=entries_[i];
+         return handles_[i]==h&&epoch_.Matches(e.token.load(std::memory_order_relaxed))?&e:nullptr;
+     }
+     void Revoke(Entry& e)noexcept{
+         if(e.sleeping.exchange(0,std::memory_order_acq_rel)){
+             ChangeSleep(e,false);sleeping_.fetch_sub(1);
+         }
      }
  public:
-     IndividualObserverBindings(const DispatchEpoch& epoch,uint64_t owner)noexcept:epoch_(epoch),owner_(owner){}
+     static_assert(std::atomic<Handle>::is_always_lock_free);
+     explicit IndividualObserverBindings(const DispatchEpoch& epoch)noexcept:epoch_(epoch){}
      const auto& Entries()const noexcept{return entries_;}
-     const uint64_t& OwnerWord()const noexcept{return owner_;}
-     const uint64_t& SleepingWord()const noexcept{return sleeping_;}
+     const std::atomic<uint64_t>& SleepingWord()const noexcept{return sleeping_;}
      IndividualObserverBindings(const IndividualObserverBindings&)=delete;
      IndividualObserverBindings& operator=(const IndividualObserverBindings&)=delete;
-     // The caller must prove exact original callback ownership, and invalidate
-     // the epoch before any mutation that can destroy/reuse a Context.
+     // Caller proves exact callback ownership and holds the actual shared
+     // CET lifetime lease. Only locked Clear may recycle identity storage.
      Handle Bind(uint64_t thread,DispatchEpoch::Token token,IndividualIdentity id)noexcept{
-         if(!Owner(thread)||!id||!epoch_.Matches(token))return 0;
+         if(!thread||!id||!epoch_.Matches(token))return 0;
+         std::lock_guard lock(control_);
+         if(!epoch_.Matches(token))return 0;
+         Mutation mutation(revision_);
          RefreshEpoch(token);
          const auto slot=Index(id);auto& e=entries_[slot];
-         if(e.handle&&epoch_.Matches(e.token))return e.id==id?e.handle:0;
+         if(e.id&&e.id!=id)return 0;
+         if(handles_[slot])return handles_[slot];
          if(next_>=(std::numeric_limits<Handle>::max()/Capacity)-1)return 0;
-         const auto handle=(++next_)*Capacity+slot;
-         if(e.handle&&!e.active)--sleeping_;
-         e={id,token,handle,true};return handle;
+         if(!e.id)e.id=id;
+         e.token.store(token,std::memory_order_relaxed);
+         handles_[slot]=(++next_)*Capacity+slot;
+         return handles_[slot];
      }
      bool SetDemand(uint64_t thread,Handle h,bool active)noexcept{
-         if(!Owner(thread))return false;
+         if(!thread)return false;
+         std::lock_guard lock(control_);
          auto* e=ByHandle(h);if(!e)return false;
-         if(e->active!=active){
-             if(active)--sleeping_;else ++sleeping_;
-             ChangeSleep(*e,!active);
-             e->active=active;
+         Mutation mutation(revision_);
+         if(active)Revoke(*e);
+         else if(!e->sleeping.load(std::memory_order_relaxed)){
+             ChangeSleep(*e,true);
+             e->sleeping.store(h,std::memory_order_release);
+             sleeping_.fetch_add(1);
          }
          return true;
      }
      bool Release(uint64_t thread,Handle h)noexcept{
-         if(!Owner(thread))return false;
+         if(!thread)return false;
+         std::lock_guard lock(control_);
          auto* e=ByHandle(h);if(!e)return false;
-         if(!e->active){--sleeping_;ChangeSleep(*e,false);}
-         *e={};return true;
+         Mutation mutation(revision_);
+         Revoke(*e);handles_[h&(Capacity-1)]=0;
+         return true;
      }
-     // Caller proves immutable membership until invalidation. The external adapter must
-     // establish a stable chain identity and append-only registration.
-     // A new/unknown Before changes live count; After can be woken by
-     // original execution, so its presence always prevents whole bypass.
+     // Exclusive CET lease, after invalidation and before admitting any
+     // new invocation: ordinary release/epoch refresh never writes live IDs.
+     void ResetAfterLockedClear()noexcept{
+         std::lock_guard lock(control_);
+         Mutation mutation(revision_);
+         ResetAuthorization(0);
+         for(auto& e:entries_)e.id={};
+     }
+     // Still research-only. Caller must separately prove exact append-only
+     // membership and a stable chain lifetime; count alone is not identity.
      bool CanBypassBefore(uint64_t thread,uintptr_t chain,uint64_t before,
                           uint64_t after,uint64_t overrides,bool gc)const noexcept{
-         if(!Owner(thread)||!chain||!before||before>Capacity||after||overrides||gc||
-            epochConsistencyLost_||sleeping_<before)return false;
+         if(!thread||!chain||!before||before>Capacity||after||overrides||gc)return false;
+         const auto revision=revision_.load();
+         if(revision&1)return false;
+         if(epochConsistencyLost_.load()||sleeping_.load()<before)return false;
          const auto& c=chains_[ChainIndex(chain)];
-         return c.chain==chain&&c.count==before&&epoch_.Matches(c.token);
+         const auto token=c.token.load();
+         const bool exact=c.chain.load()==chain&&c.count.load()==before;
+         return exact&&epoch_.Matches(token)&&revision_.load()==revision;
      }
      bool CanSkip(uint64_t thread,IndividualIdentity id)const noexcept{
-         if(!Owner(thread)||!id||!sleeping_)return false;
+         if(!thread||!id||!sleeping_.load(std::memory_order_acquire))return false;
          const auto& e=entries_[Index(id)];
-         return e.handle&&!e.active&&e.id==id&&epoch_.Matches(e.token);
+         const auto sleeping=e.sleeping.load(std::memory_order_acquire);
+         return sleeping&&e.id==id&&epoch_.Matches(e.token.load(std::memory_order_acquire))&&
+             e.sleeping.load(std::memory_order_acquire)==sleeping;
      }
  };
 }

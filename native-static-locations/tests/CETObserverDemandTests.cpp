@@ -84,7 +84,7 @@ int main(){
     DispatchEpoch epoch;
     constexpr uint64_t owner=17,foreign=18;
     constexpr uintptr_t chain=0x1000;
-    IndividualObserverBindings<256> m(epoch,owner);
+    IndividualObserverBindings<256> m(epoch);
     IndividualIdentity a{chain,0x3000,ObserverPhase::Before},
         b{chain,0x3010,ObserverPhase::Before}, after{chain,0x3020,ObserverPhase::After},
         unknown{chain,0x3030,ObserverPhase::Before};
@@ -98,7 +98,9 @@ int main(){
     Check(!m.CanBypassBefore(owner,chain,2,1,0,false),"After can wake in original");
     Check(!m.CanBypassBefore(owner,chain,2,0,1,false),"Override retained");
     Check(!m.CanBypassBefore(owner,chain,2,0,0,true),"GC retained");
-    Check(!m.CanSkip(foreign,a)&&!m.CanBypassBefore(foreign,chain,2,0,0,false),"foreign thread stock");
+    Check(m.CanSkip(foreign,a)&&m.CanBypassBefore(foreign,chain,2,0,0,false),"exact dormant identity across threads");
+    std::thread crossWake([&]{Check(m.SetDemand(foreign,ha,true),"cross-thread individual wake");});crossWake.join();
+    Check(!m.CanSkip(owner,a)&&m.CanSkip(owner,b)&&!m.CanBypassBefore(owner,chain,2,0,0,false),"wake A preserves B and revokes aggregate");
     Check(m.SetDemand(owner,ha,true)&&!m.CanBypassBefore(owner,chain,2,0,0,false),"wake revokes bypass");
     std::array<int,3> trace{};size_t n=0;
     if(!m.CanSkip(owner,a)){trace[n++]=1;Check(m.SetDemand(owner,hb,true),"same dispatch wake");}
@@ -107,16 +109,31 @@ int main(){
     if(!m.CanSkip(owner,after))trace[n++]=3;
     Check(n==3&&trace==std::array<int,3>{1,2,3},"preserve original order");
     Check(m.SetDemand(owner,ha,false)&&m.SetDemand(owner,hb,false),"sleep again");
-    Check(m.Release(owner,hb)&&!m.CanBypassBefore(owner,chain,2,0,0,false),"release stock");
+    std::atomic<unsigned> phase{0};
+    std::thread reader([&]{for(unsigned i=1;i<=2000;++i){
+        while(phase.load(std::memory_order_acquire)!=i*2-1)std::this_thread::yield();
+        Check(!m.CanSkip(foreign,a)&&m.CanSkip(foreign,b)&&!m.CanBypassBefore(foreign,chain,2,0,0,false),"completed individual wake lost");
+        phase.store(i*2,std::memory_order_release);
+    }});
+    for(unsigned i=1;i<=2000;++i){
+        Check(m.SetDemand(owner,ha,true),"individual wake cycle");
+        phase.store(i*2-1,std::memory_order_release);
+        while(phase.load(std::memory_order_acquire)!=i*2)std::this_thread::yield();
+        Check(m.SetDemand(owner,ha,false),"individual sleep cycle");
+    }
+    reader.join();
+    Check(m.Release(foreign,hb)&&!m.CanBypassBefore(owner,chain,2,0,0,false),"cross-thread release stock");
+    Check(!m.SetDemand(owner,hb,false)&&m.CanSkip(owner,a),"stale B cannot change A");
     const auto old=epoch.Current();
     epoch.Disable();
     Check(!m.CanSkip(owner,a)&&!m.SetDemand(owner,ha,false),"Clear invalidates before destruction");
+    m.ResetAfterLockedClear(); // fixture has drained all readers
     Check(epoch.CompleteLockedClear(),"verified new locked callback");
     Check(!m.Bind(owner,old,a),"stale bind refused");
     auto fresh=m.Bind(owner,epoch.Current(),a);
     Check(fresh&&fresh!=ha&&!m.CanSkip(owner,a),"pointer reuse active");
     Check(m.SetDemand(owner,fresh,false)&&m.CanBypassBefore(owner,chain,1,0,0,false),"new epoch count");
-    DispatchEpoch e;IndividualObserverBindings<8> table(e,owner);
+    DispatchEpoch e;IndividualObserverBindings<8> table(e);
     auto t1=table.Bind(owner,e.Current(),{0x1000,0x4000,ObserverPhase::Before});
     auto t2=table.Bind(owner,e.Current(),{0x1080,0x4010,ObserverPhase::Before});
     Check(t1&&t2&&table.SetDemand(owner,t1,false)&&table.SetDemand(owner,t2,false),"aggregate collision");

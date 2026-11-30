@@ -45,7 +45,7 @@ using Run=int(*)(const void*);
 // a C++ callback stands in for the Lua invocation, not the actual CET ASI.
 struct MultiData {
     DispatchEpoch epoch;
-    IndividualObserverBindings<256> bindings{epoch,GetCurrentThreadId()};
+    IndividualObserverBindings<256> bindings{epoch};
 };
 struct alignas(16) FakeContext {uint64_t reserved[2]{};uint32_t tag=0;};
 static_assert(offsetof(FakeContext,tag)==16);
@@ -129,7 +129,17 @@ void IndividualLoop(){
     a.wake=true;run[1](&a);
     Check(a.calls==3&&a.used==3&&a.trace[0]==0&&a.trace[1]==99&&a.trace[2]==2,
           "emitted mixed-context skip/order/immediate wake");
-    a.wake=false;a.record=false;a.calls=0;
+    a.wake=false;a.record=true;a.calls=0;a.used=0;
+    // Run the actual emitted loop on a different dispatch thread, then
+    // revoke one authorization from that thread and observe it on main.
+    std::thread mixedThread([&]{
+        run[1](&a);
+        Check(a.calls==3&&a.used==3&&a.trace[0]==0&&a.trace[1]==99&&a.trace[2]==2,"cross-thread emitted individual skip/order");
+        Check(data->bindings.SetDemand(GetCurrentThreadId(),a.handles[3],true),"cross-thread emitted individual wake");
+    });mixedThread.join();
+    a.calls=0;a.used=0;run[1](&a);
+    Check(a.calls==4&&a.used==4&&a.trace[3]==3,"completed individual wake reaches machine gate");
+    a.record=false;a.calls=0;
     // Foreign chain using the same pointers still executes every callback.
     auto chain=a.chain;a.chain+=16;run[1](&a);
     Check(a.calls==36,"foreign chain identity");
