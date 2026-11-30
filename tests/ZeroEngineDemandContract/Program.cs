@@ -1592,12 +1592,18 @@ return {refresh=refresh}
     })
         Check(!GenericObserverGuardSource.TryMirrorScalarGuards(fakeLifecycle+moduleGuard,out var moduleFalseProof,out _,out _)&&
             moduleFalseProof==fakeLifecycle+moduleGuard,"fake or nested registrar is not chunk lifecycle proof");
-    var directModuleGuard=compoundGuard
+    // Normalize raw-string fixture input before editing structural anchors;
+    // Windows checkout CRLF otherwise leaves a stray closing parenthesis.
+    var directModuleGuard=compoundGuard.Replace("\r\n","\n",StringComparison.Ordinal)
         .Replace("registerForEvent(\"onInit\", function()","local function initModule()",StringComparison.Ordinal)
         .Replace("end)\nreturn {setFar","end\nreturn {setFar",StringComparison.Ordinal);
-    Check(!GenericObserverGuardSource.TryMirrorPrivateGuard(directModuleGuard,"sleeping",out var directModuleRefused,out var directModuleReason)&&
-        directModuleRefused==directModuleGuard&&directModuleReason=="NO_AUTHOR_CHUNK_LIFECYCLE",
-        "direct bridge also requires author chunk lifecycle");
+    Check(!directModuleGuard.Contains("registerForEvent(",StringComparison.Ordinal)&&
+        directModuleGuard.Contains("end\nreturn {setFar",StringComparison.Ordinal),
+        "direct library fixture conversion must remove the original lifecycle wrapper");
+    foreach(var directLibrary in new[]{directModuleGuard,directModuleGuard.Replace("\n","\r\n",StringComparison.Ordinal)})
+        Check(!GenericObserverGuardSource.TryMirrorPrivateGuard(directLibrary,"sleeping",out var directModuleRefused,out var directModuleReason)&&
+            directModuleRefused==directLibrary&&directModuleReason=="NO_AUTHOR_CHUNK_LIFECYCLE",
+            "direct bridge also requires author chunk lifecycle: "+directModuleReason);
     if(!privateSource)
     {
         var libraryDir=Path.Combine(root,"observer-schedule");
