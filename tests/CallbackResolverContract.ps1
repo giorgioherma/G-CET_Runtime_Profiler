@@ -1857,9 +1857,45 @@ try {
         throw 'Generated native host failed-registration cancellation or shared job cadence missing.'
     }
 } finally { $locationArchive.Dispose() }
+# The After router uses the existing lazy native registration, independent
+# of the host's Before transport. Its new framework transform is generic.
+$afterDemandTransforms = @($generatedManifest.transforms | Where-Object {
+    $_.type -eq 'FRAMEWORK_NATIVE_AFTER_OBSERVER_DEMAND'
+})
+if ($afterDemandTransforms.Count -ne 1) {
+    throw 'Expected one independent canonical After observer demand transform.'
+}
+$afterDemand = $afterDemandTransforms[0]
+if ([string]$afterDemand.contract -ne 'GCET_FRAMEWORK_NATIVE_AFTER_OBSERVER_DEMAND_V1' -or
+    [string]$afterDemand.phase -ne 'after' -or !$afterDemand.sourceProof -or
+    $afterDemand.extraCallbacks -or $afterDemand.callbackOrCadenceChanged -or
+    [string]$afterDemand.file -ne '0-Engine/modules/G-CET/ActionRouter.lua' -or
+    [string]$afterDemand.scheduler -ne '0-Engine/modules/G-CET/Scheduler.lua' -or
+    [string]$afterDemand.nativeCapability -ne 'OPTIONAL_EXPLICIT_AFTER_TICKET_ABI') {
+    throw 'After observer demand manifest misstates source ownership, phase, or fallback.'
+}
+$afterArchive = [IO.Compression.ZipFile]::OpenRead($resolved.pass.ZipPath)
+try {
+    $afterRouterEntry = $afterArchive.GetEntry('bin/x64/plugins/cyber_engine_tweaks/mods/0-Engine/modules/G-CET/ActionRouter.lua')
+    $afterSchedulerEntry = $afterArchive.GetEntry('bin/x64/plugins/cyber_engine_tweaks/mods/0-Engine/modules/G-CET/Scheduler.lua')
+    if ($null -eq $afterRouterEntry -or $null -eq $afterSchedulerEntry) { throw 'After router dependency missing.' }
+    $reader = [IO.StreamReader]::new($afterRouterEntry.Open())
+    try { $afterRouter = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    $reader = [IO.StreamReader]::new($afterSchedulerEntry.Open())
+    try { $afterScheduler = $reader.ReadToEnd() } finally { $reader.Dispose() }
+    if ([regex]::Matches($afterRouter,'pcall\(ObserveAfter, "PlayerPuppet", "OnAction",').Count -ne 1 -or
+        [regex]::Matches($afterRouter,'if phase == "after" then __gcetAfterChanged\(\) end').Count -ne 3 -or
+        [regex]::Matches($afterRouter,'if __gcetAfterEntry then __gcetAfterEntry\(\) end').Count -ne 1 -or
+        $afterRouter -notmatch 'demand\.ObserverPhaseAware ~= true' -or
+        $afterRouter -notmatch '__gcetAfterLane\.SetActive\(afterActive > 0\)' -or
+        $afterScheduler -notmatch 'demand\.ObserverPhaseAware = true' -or
+        $afterScheduler -notmatch 'Game\.GCETObserverPrepareAfterLane') {
+        throw 'Packaged After router lost phase ownership, original registration, demand hooks, or fallback.'
+    }
+} finally { $afterArchive.Dispose() }
 $expectedPassTransforms = $expectedGenericTransforms + $expectedSharedTransforms +
     $nativeReadReuseTransforms.Count + $readCoordinatorTransforms.Count + $poseReaderTransforms.Count +
-    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count
+    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count
 if ([int]$resolved.pass.TransformCount -ne $expectedPassTransforms) {
     if (Test-Path -LiteralPath $resolved.pass.ManifestPath -PathType Leaf) {
         $failedManifest = Get-Content -LiteralPath $resolved.pass.ManifestPath -Raw | ConvertFrom-Json

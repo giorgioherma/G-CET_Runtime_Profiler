@@ -269,7 +269,8 @@ end
         next=candidate;return true;
     }
 
-    internal static int TryStageAfter(ref FixedZeroEngineBuild framework,bool nativeAvailable,out bool integrated)
+    internal static int TryStageAfter(ref FixedZeroEngineBuild framework,bool nativeAvailable,out bool integrated,
+        List<object>? manifest=null)
     {
         integrated=false;
         if(!nativeAvailable||
@@ -281,7 +282,15 @@ end
         files[RouterPath]=Encoding.UTF8.GetBytes(rn);
         files[ZeroEngineDemandSource.SchedulerPath]=Encoding.UTF8.GetBytes(sn);
         framework=framework with{Files=files};
-        integrated=true;return router==rn&&scheduler==sn?0:1;
+        integrated=true;
+        if(router==rn&&scheduler==sn)return 0;
+        manifest?.Add(new{type="FRAMEWORK_NATIVE_AFTER_OBSERVER_DEMAND",Owner="0-Engine",
+            file=RouterPath,scheduler=ZeroEngineDemandSource.SchedulerPath,
+            contract="GCET_FRAMEWORK_NATIVE_AFTER_OBSERVER_DEMAND_V1",sourceProof=true,
+            phase="after",extraCallbacks=false,callbackOrCadenceChanged=false,
+            nativeCapability="OPTIONAL_EXPLICIT_AFTER_TICKET_ABI",
+            runtimePerformance="NOT_MEASURED"});
+        return 1;
     }
 
     private static bool InsertScheduler(ref string source)

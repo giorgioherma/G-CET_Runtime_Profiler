@@ -211,13 +211,14 @@ public static class PassGeneratorService
                 out observerDemandIntegrated);
         // The canonical router installs its own independent After hook.
         // This is not contingent on the host's Before/legacy proof.
-        observerDemandTransforms += ZeroEngineObserverDemandSource.TryStageAfter(
-            ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,out var afterDemandIntegrated);
+        var afterObserverDemandTransforms = ZeroEngineObserverDemandSource.TryStageAfter(
+            ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,out var afterDemandIntegrated,
+            transformManifest);
         observerDemandIntegrated |= afterDemandIntegrated;
-        centralDemandTransforms += observerDemandTransforms;
+        centralDemandTransforms += observerDemandTransforms + afterObserverDemandTransforms;
         // The pose reader is a mechanical generic transform, not a semantic rule.
         // It still participates in framework-only generation eligibility.
-        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms;
+        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms - afterObserverDemandTransforms;
 
         // Direct, source-proven Game.GetPlayer():GetWorldPosition() only:
         // typed native forced-live getter plus original fail-open fallback.
