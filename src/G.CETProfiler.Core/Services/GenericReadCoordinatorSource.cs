@@ -299,6 +299,7 @@ internal static class GenericReadCoordinatorSource
                 var getters=Regex.Matches(body,@"(?<![A-Za-z0-9_.:])"+Alias+
                     @"\s*\.\s*(?<getter>Get[A-Za-z0-9_]+)\s*\(\s*\)");
                 if(uses.Count==0||uses.Count!=getters.Count||
+                   Regex.IsMatch(body,@"\bfunction\s+"+Alias+@"\s*\.")||
                    Regex.IsMatch(body,@"\b(?:debug|getupvalue|setupvalue|upvaluejoin|getfenv|setfenv|load|loadstring|loadfile|dofile)\b"))
                 {reason="Missing worker: caller getter ownership not proven.";return false;}
                 foreach(var getter in getters.Cast<Match>().Select(m=>m.Groups["getter"].Value)

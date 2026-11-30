@@ -263,17 +263,17 @@ try
     Directory.CreateDirectory(Path.GetDirectoryName(partialCaller)!);
     File.WriteAllText(partialCaller,bundledMain,new UTF8Encoding(false));
     var repairedStages=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
-    var repairCounts=new Dictionary<string,int>();
+    var missingWorkerCounts=new Dictionary<string,int>();
     var repairRows=new List<object>();
     var repairSkips=new List<object>();
-    Check((int)workerStage.Invoke(null,[partialRoot,repairedStages,repairCounts,
+    Check((int)workerStage.Invoke(null,[partialRoot,repairedStages,missingWorkerCounts,
           repairRows,repairSkips,bundleHeaders])! ==1 &&
           repairedStages.Count==1 &&
           repairedStages.TryGetValue(bundledWorkerRel,out var restoredWorker) &&
           Encoding.UTF8.GetString(restoredWorker)==bundledWorker &&
           repairSkips.Count==0 && File.ReadAllText(partialCaller)==bundledMain,
         "Partial source-owned read worker was not reconstructed independently");
-    Check((int)workerStage.Invoke(null,[partialRoot,repairedStages,repairCounts,
+    Check((int)workerStage.Invoke(null,[partialRoot,repairedStages,missingWorkerCounts,
           new List<object>(),new List<object>(),bundleHeaders])! ==0,
         "Restored worker duplicated on repeat generation");
     File.WriteAllText(partialCaller,bundledMain+"\nlocal escaped = __gcetNativeReads\n");
@@ -281,6 +281,11 @@ try
           new Dictionary<string,byte[]>(),new Dictionary<string,int>(),
           new List<object>(),new List<object>(),bundleHeaders])! ==0,
         "Missing worker recovery accepted an escaped alias");
+    File.WriteAllText(partialCaller,bundledMain+"\nfunction __gcetNativeReads.GetPlayer() return nil end\n");
+    Check((int)workerStage.Invoke(null,[partialRoot,
+          new Dictionary<string,byte[]>(),new Dictionary<string,int>(),
+          new List<object>(),new List<object>(),bundleHeaders])! ==0,
+        "Missing worker recovery accepted a rewritten getter definition");
     File.WriteAllText(partialCaller,bundledMain);
     var partialWorkerPath=Path.Combine(partialRoot,bundledWorkerRel.Replace('/',Path.DirectorySeparatorChar));
     Directory.CreateDirectory(Path.GetDirectoryName(partialWorkerPath)!);
