@@ -3028,9 +3028,9 @@ do
             and type(phase) == "number" and math.abs(phase) <= 9007199254740991
             and phase == math.floor(phase)
         if valid then phase = phase % interval end
-        local active, cancelled = false, false
+        local active, retired = false, false
         local function setActive(value)
-            if cancelled then return end
+            if retired then return end
             value = value == true
             if active == value then return end
             active = value
@@ -3066,9 +3066,9 @@ do
         return {
             SetActive = setActive,
             Cancel = function()
-                if cancelled then return end
+                if retired then return end
                 setActive(false)
-                cancelled = true
+                retired = true
             end
         }
     end
