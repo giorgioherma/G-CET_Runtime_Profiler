@@ -67,6 +67,12 @@ int wmain(int argc,wchar_t** argv){
     try {
         Check(CheckLoadedCET()==Identity::Unavailable,"probe must not load missing CET");
         Check(!gcet::cet_dispatch::PrepareObserver(0x1000,0x1234)&&
+              std::strcmp(gcet::cet_dispatch::ObserverLastStatus(),"CET-module-absent")==0,
+              "cold prepare refusal must identify absent module");
+        Check(gcet::cet_dispatch::BindObserver()==0&&
+              std::strcmp(gcet::cet_dispatch::ObserverLastStatus(),"bind-no-live-owner-session")==0,
+              "cold bind refusal must identify missing session");
+        Check(!gcet::cet_dispatch::PrepareObserver(0x1000,0x1234)&&
               gcet::cet_dispatch::BindObserver()==0&&
               !gcet::cet_dispatch::SetObserverDemand(1,false)&&
               !gcet::cet_dispatch::ReleaseObserver(1),

@@ -7,6 +7,8 @@
 #include "ProducerReads.hpp"
 #include "NativeDiagnostics.hpp"
 #include <cmath>
+#include <atomic>
+#include <cstdio>
 #include <RED4ext/Scripting/Utils.hpp>
 #include <RED4ext/Scripting/Natives/ScriptGameInstance.hpp>
 #include <RED4ext/Scripting/Natives/Generated/Vector4.hpp>
@@ -564,6 +566,20 @@ namespace {
             default:*out=g_index.Metric(metric);return;
         }
     }
+    // Independent bounded cold-path trace. No counter or log in the
+    // dispatch gate, player reads or scheduler update. Report after native
+    // control operations return, never from inside the CET lock.
+    std::atomic<unsigned> observerLogBudget{48};
+    void ObserverLog(const char* action,const char* status,int64_t value){
+        auto budget=observerLogBudget.load(std::memory_order_relaxed);
+        while(budget&&!observerLogBudget.compare_exchange_weak(budget,budget-1,
+              std::memory_order_relaxed)){}
+        if(!budget)return;
+        char line[384];
+        std::snprintf(line,sizeof(line),"G-NativeRuntime observer action=%s result=%lld detail=%s",
+            action,static_cast<long long>(value),status);
+        DiagnosticLog(line);
+    }
     void ObserverPrepare(RED4ext::IScriptable*,RED4ext::CStackFrame* f,bool* out,int64_t) {
         RED4ext::CName klass{},method{};
         RED4ext::GetParameter(f,&klass);RED4ext::GetParameter(f,&method);f->code++;
@@ -572,23 +588,30 @@ namespace {
         auto* target=type?type->GetFunction(method):nullptr;
         *out=target&&target->parent&&gcet::cet_dispatch::PrepareObserver(
             reinterpret_cast<uintptr_t>(target->parent),target->fullName.hash);
+        ObserverLog("prepare",!rtti?"RTTI-unavailable":!type?"class-not-found":
+            !target?"method-not-found":!target->parent?"method-parent-missing":
+            gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
     void ObserverBind(RED4ext::IScriptable*,RED4ext::CStackFrame* f,int32_t* out,int64_t) {
         f->code++;*out=gcet::cet_dispatch::BindObserver();
+        ObserverLog("bind",gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
     void ObserverDemand(RED4ext::IScriptable*,RED4ext::CStackFrame* f,bool* out,int64_t) {
         int32_t handle=0;bool active=true;
         RED4ext::GetParameter(f,&handle);RED4ext::GetParameter(f,&active);f->code++;
         *out=gcet::cet_dispatch::SetObserverDemand(handle,active);
+        ObserverLog(active?"wake":"sleep",gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
     void ObserverRelease(RED4ext::IScriptable*,RED4ext::CStackFrame* f,bool* out,int64_t) {
         int32_t handle=0;RED4ext::GetParameter(f,&handle);f->code++;
         *out=gcet::cet_dispatch::ReleaseObserver(handle);
+        ObserverLog("release",gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
     // Called by the canonical Scheduler's one-shot cleanup outside a
     // callback when a discovered native chain cannot be admitted.
     void ObserverRetire(RED4ext::IScriptable*,RED4ext::CStackFrame* f,void*,int64_t) {
         f->code++;gcet::cet_dispatch::RetireObserver();
+        ObserverLog("retire","retire-requested",0);
     }
     template <typename T>
     void RegisterFunction(const char* name, RED4ext::ScriptingFunction_t<T> handler,
@@ -750,6 +773,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
         if constexpr(gcet::diagnostics::Enabled)
             DiagnosticLog("G-NativeRuntime DIAG v2 enabled; cumulative counters; CET 1.37.1 ABI snapshots; no safety bypass");
         else Log("G-NativeRuntime: native hot-path diagnostics disabled");
+        DiagnosticLog("G-NativeRuntime: observer cold trace enabled (no hot-path counters)");
         if(!LoadData()) { gcet::diagnostics::counters.SetSink(nullptr);g_logger=nullptr; return false; }
         if(g_loaded) {
             if(g_manifestStatus == gcet::static_locations::ManifestLoadStatus::Missing)

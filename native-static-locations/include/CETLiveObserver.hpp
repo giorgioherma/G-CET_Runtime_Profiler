@@ -8,4 +8,7 @@ int32_t BindObserver() noexcept;
 bool SetObserverDemand(int32_t handle,bool active) noexcept;
 bool ReleaseObserver(int32_t handle) noexcept;
 void RetireObserver() noexcept;
+// Borrowed thread-local diagnostic for the most recent cold API call.
+// No dispatch counters, logging, or additional scheduler work.
+const char* ObserverLastStatus() noexcept;
 }
