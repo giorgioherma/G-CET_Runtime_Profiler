@@ -1960,9 +1960,31 @@ foreach ($scalarDemand in $scalarDemandTransforms) {
         }
     } finally { $scalarArchive.Dispose() }
 }
+$jobDemandTransforms = @($generatedManifest.transforms | Where-Object {
+    $_.type -eq 'FRAMEWORK_SCHEDULER_JOB_DEMAND'
+})
+if ($jobDemandTransforms.Count -ne 1 -or
+    $jobDemandTransforms[0].file -ne '0-Engine/modules/G-CET/Scheduler.lua' -or
+    !$jobDemandTransforms[0].sourceProof -or
+    $jobDemandTransforms[0].policy -ne 'EXISTING_JOB_OWNERSHIP' -or
+    $jobDemandTransforms[0].callbackOrCadenceChanged -or
+    $jobDemandTransforms[0].addsRecurringProducer) {
+    throw 'Host-independent scheduler ownership missing or duplicated.'
+}
+$jobArchive=[IO.Compression.ZipFile]::OpenRead($resolved.pass.ZipPath)
+try {
+    $jobEntry=$jobArchive.GetEntry('bin/x64/plugins/cyber_engine_tweaks/mods/0-Engine/modules/G-CET/Scheduler.lua')
+    if ($null -eq $jobEntry) { throw 'Scheduler ownership output missing.' }
+    $reader=[IO.StreamReader]::new($jobEntry.Open())
+    try { $jobText=$reader.ReadToEnd() } finally { $reader.Dispose() }
+    if ([regex]::Matches($jobText,'function handle\.OwnDemand\(lane\)').Count -ne 1 -or
+        [regex]::Matches($jobText,'local function publishJobDemand\(job\)').Count -ne 1) {
+        throw 'Scheduler ownership output missing or duplicated helper.'
+    }
+} finally { $jobArchive.Dispose() }
 $expectedPassTransforms = $expectedGenericTransforms + $expectedSharedTransforms +
     $nativeReadReuseTransforms.Count + $readCoordinatorTransforms.Count + $poseReaderTransforms.Count +
-    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count + $lazyDemandTransforms.Count + $observerScheduleTransforms.Count + $scalarDemandTransforms.Count
+    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count + $lazyDemandTransforms.Count + $observerScheduleTransforms.Count + $scalarDemandTransforms.Count + $jobDemandTransforms.Count
 if ([int]$resolved.pass.TransformCount -ne $expectedPassTransforms) {
     if (Test-Path -LiteralPath $resolved.pass.ManifestPath -PathType Leaf) {
         $failedManifest = Get-Content -LiteralPath $resolved.pass.ManifestPath -Raw | ConvertFrom-Json
