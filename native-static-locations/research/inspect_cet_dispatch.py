@@ -573,7 +573,7 @@ def prove_before_invocation_frame(pe, pdb, ins, start, end, unwind, profiler=Fal
     Not permission to skip a loop. The two protected invocation return
     sites, preserved iterator and saved chain are independent of gate code.
     """
-    from capstone import CS_AC_WRITE, CS_GRP_CALL
+    from capstone import CS_AC_WRITE, CS_GRP_CALL, CS_GRP_JUMP
     from capstone.x86_const import X86_OP_MEM, X86_OP_IMM, X86_REG_RSP, X86_REG_RBP
     by = {i.address:i for i in ins}
     if profiler:

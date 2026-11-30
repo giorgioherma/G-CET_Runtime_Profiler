@@ -198,8 +198,27 @@ int main(){
         if(mode)Check(state.search>0&&state.unwind>0,"FH4 search/unwind did not enter bridge");
         else Check(state.search==0&&state.unwind==0,"normal execution entered EH bridge");
     }
+    // The live individual profiler island combines the fixed original
+    // guard PC and the real relocated getter return. Exercise that same
+    // adapter against real compiled FH4 search/unwind, not a mock handler.
+    state.mode=gcet::cet_dispatch::ControlPcMode::GuardWithRelocatedReturn;
+    state.originalPc=ret-5;state.originalReturn=ret;
+    DISPATCHER_CONTEXT probe{},mapped{};
+    probe.ImageBase=base;probe.FunctionEntry=&state.island;
+    probe.ControlPc=addr;
+    Check(state.Translate(probe,mapped)&&mapped.ControlPc==ret-5,"individual fixed guard PC mapping");
+    probe.ControlPc=state.islandReturn-1;
+    Check(state.Translate(probe,mapped)&&mapped.ControlPc==ret-1,"individual relocated return-minus-one mapping");
+    for(int mode=0;mode<3;++mode){
+        Reset();state.search=state.unwind=0;
+        Verify(mode);
+        Check(observedReturn==state.islandReturn,"individual replay missed relocated call");
+        if(mode)Check(state.search>0&&state.unwind>0,"individual replay did not preserve FH4 search/unwind");
+        else Check(state.search==0&&state.unwind==0,"individual normal path entered EH bridge");
+    }
     WriteCallsite(site,stock);
     Check(std::memcmp(site,stock.data(),5)==0,"exact fixture restoration");
+    std::cout<<"Individual guard + relocated return original FH4 mapping PASS\\n";
     Check(RtlDeleteFunctionTable(&state.island)!=FALSE,"unregister FH4 island");
     Check(RtlLookupFunctionEntry(state.islandReturn,&foundBase,nullptr)==nullptr,"stale FH4 metadata");
     Check(VirtualFree(island,0,MEM_RELEASE)!=FALSE,"release drained test island");
