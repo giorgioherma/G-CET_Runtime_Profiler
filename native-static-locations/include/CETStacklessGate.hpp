@@ -14,6 +14,7 @@ class StacklessGate {
     static_assert(sizeof(std::atomic<uint64_t>)==8&&std::atomic<uint64_t>::is_always_lock_free);
     uintptr_t base_;
     bool r15_;
+    uintptr_t relocatedReturn_=0;
     std::vector<uint8_t> code_;
     std::vector<size_t> fallback_,sleep_;
     void Bytes(std::initializer_list<uint8_t> v){code_.insert(code_.end(),v);}
@@ -142,7 +143,8 @@ public:
     // this constructor alone does not authorize a live patch.
     template<size_t Capacity>
     StacklessGate(uintptr_t base,const IndividualObserverBindings<Capacity>& bindings,
-                  const DispatchEpoch& epoch,uintptr_t activeEdge,uintptr_t nextEdge)
+                  const DispatchEpoch& epoch,uintptr_t activeEdge,uintptr_t nextEdge,
+                  uint8_t chainStackOffset=0x68,uintptr_t originalGetter=0)
         :base_(base),r15_(false){
         using Entry=typename IndividualObserverBindings<Capacity>::Entry;
         static_assert(std::is_standard_layout_v<Entry> && sizeof(Entry)<=127 && Capacity<=0x7fffffff);
@@ -156,23 +158,38 @@ public:
         const auto table=reinterpret_cast<uintptr_t>(bindings.Entries().data());
         const auto ep=reinterpret_cast<uintptr_t>(&epoch.EpochWord());
         const auto depth=reinterpret_cast<uintptr_t>(&epoch.ClearDepthWord());
-        // Original Context load. Only RAX and RCX are scratch; the emitted
-        // fallback replays the exact original EAX load before resuming.
-        Bytes({0x48,0x8b,0x3e}); // mov rdi,[rsi]
+        // Official CET loads the Context into RDI. The profiler uses RDI
+        // for original lifetime flags: never overwrite it on that image.
+        if(!originalGetter)Bytes({0x48,0x8b,0x3e});
         CmpZero(sleeping,true);E();
         CmpZero(depth,true);NE();
+        // Actual current chain is protected by the original CET lease.
+        // A late GC/Override obligation must retain the complete stock loop.
+        Bytes({0x48,0x8b,0x4c,0x24,chainStackOffset});
+        Bytes({0x48,0x85,0xc9});E();
+        Bytes({0x80,0x79,0x71,0});NE();
+        Bytes({0x48,0x8b,0x41,0x58,0x48,0x3b,0x41,0x60});NE();
+        Bytes({0x48,0x3b,0x41,0x68});Branch(0x87,fallback_);
         // Same direct-mapped index as IndividualObserverBindings::Index
         // for Before (phase zero). No per-dispatch subscriber scan.
-        Bytes({0x48,0x89,0xf8,0x48,0xc1,0xe8,4}); // rax=context>>4
-        Bytes({0x48,0x8b,0x4c,0x24,0x68,0x48,0xc1,0xe9,4,0x48,0x31,0xc8});
-        Bytes({0x48,0x89,0xf9,0x48,0xc1,0xe9,13,0x48,0x31,0xc8});
+        if(originalGetter)Bytes({0x48,0x8b,0x06});
+        else Bytes({0x48,0x89,0xf8});
+        Bytes({0x48,0xc1,0xe8,4});
+        Bytes({0x48,0x8b,0x4c,0x24,chainStackOffset,0x48,0xc1,0xe9,4,0x48,0x31,0xc8});
+        if(originalGetter)Bytes({0x48,0x8b,0x0e});
+        else Bytes({0x48,0x89,0xf9});
+        Bytes({0x48,0xc1,0xe9,13,0x48,0x31,0xc8});
         Bytes({0x25});Dword(static_cast<uint32_t>(Capacity-1));
         Bytes({0x48,0x6b,0xc0,static_cast<uint8_t>(sizeof(Entry))});
         Bytes({0x48,0x8d,0x0d});Rip(table);Bytes({0x48,0x01,0xc8});
         // Acquire-published sleep precedes any immutable identity read.
         Bytes({0x48,0x83,0x78,static_cast<uint8_t>(authorized),0});E();
-        Bytes({0x48,0x39,0x78,static_cast<uint8_t>(context)});NE();
-        Bytes({0x48,0x8b,0x4c,0x24,0x68});
+        if(originalGetter){
+            Bytes({0x48,0x8b,0x0e,0x48,0x39,0x48,static_cast<uint8_t>(context)});NE();
+        }else{
+            Bytes({0x48,0x39,0x78,static_cast<uint8_t>(context)});NE();
+        }
+        Bytes({0x48,0x8b,0x4c,0x24,chainStackOffset});
         Bytes({0x48,0x39,0x48,static_cast<uint8_t>(chain)});NE();
         Bytes({0x80,0x78,static_cast<uint8_t>(phase),0});NE();
         Bytes({0x48,0x8b,0x0d});Rip(ep);
@@ -186,11 +203,17 @@ public:
         // avoid the Windows x64 epilogue interpretation of a bare JMP.
         Bytes({0x39,0xc0});Exit(0x84,nextEdge);
         const auto fallback=base_+code_.size();
-        Bytes({0x8b,0x47,0x10}); // original mov eax,[rdi+0x10]
-        // CMP RCX,RCX is safe: RCX/flags are dead at original cmp EAX,-2.
+        if(originalGetter){
+            // Replay the actual no-argument getter, including its returned
+            // RAX and original call ABI. The exception adapter maps this
+            // relocated return PC back to the original CET call return.
+            Bytes({0xe8});Rip(originalGetter);relocatedReturn_=base_+code_.size();
+        }else Bytes({0x8b,0x47,0x10});
+        // Flags are overwritten at the independently verified active edge.
         Bytes({0x48,0x39,0xc9});Exit(0x84,activeEdge);
         for(auto at:fallback_)Fix(at,fallback);
     }
+    uintptr_t RelocatedReturn()const noexcept{return relocatedReturn_;}
     const std::vector<uint8_t>& Code() const noexcept {return code_;}
 };
 }

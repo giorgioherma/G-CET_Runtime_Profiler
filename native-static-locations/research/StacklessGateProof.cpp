@@ -78,31 +78,50 @@ void IndividualLoop(){
         std::copy(bytes.begin(),bytes.end(),at);return at+bytes.size();
     };
     using Dispatch=void(*)(MultiArgs*);
-    Dispatch run[2]{};
-    for(int i=0;i<2;++i){
+    Dispatch run[4]{};
+    for(int i=0;i<4;++i){
+        const bool profiled=i>=2,guarded=(i&1)!=0;
+        const uint8_t chainSlot=profiled?0x58:0x68;
         auto* e=p+i*1024;auto* loop=e+64;auto* active=e+128;auto* tail=e+192;auto* exit=e+256;
-        auto* island=e+320;
+        auto* island=e+320;auto* getter=e+768;auto* fail=e+288;
+        emit(fail,{0xcc});
+        if(profiled)emit(getter,{0xb8,0x26,0x59,0x41,0x31,0xb9,0x7c,0,0,0,0xc3});
         auto jump=[&](uint8_t* at,uint8_t* dst){*at=0xe9;WriteRelative(at+1,reinterpret_cast<uintptr_t>(dst));};
         // Three saved registers + 128-byte frame preserve Win64 alignment,
         // original stack slot +0x68 and callback home-space.
         auto* b=emit(e,{0x57,0x56,0x53,0x48,0x81,0xec,0x80,0,0,0,
-            0x48,0x89,0xcb,0x48,0x8b,0x03,0x48,0x89,0x44,0x24,0x68,
+            0x48,0x89,0xcb,0x48,0x8b,0x03,0x48,0x89,0x44,0x24,chainSlot,
             0x48,0x8b,0x73,0x08,0x48,0x8b,0x43,0x10,0x48,0x89,0x44,0x24,0x70,
             0x48,0x39,0xc6,0x0f,0x84,0,0,0,0});
-        WriteRelative(b-4,reinterpret_cast<uintptr_t>(exit));jump(b,loop);
-        if(i==0){auto* x=emit(loop,{0x48,0x8b,0x3e,0x8b,0x47,0x10});jump(x,active);}
-        else{
+        WriteRelative(b-4,reinterpret_cast<uintptr_t>(exit));
+        if(profiled)b=emit(b,{0xbf,0x78,0x56,0x34,0x12}); // original nonvolatile lifetime flags
+        jump(b,loop);
+        if(!guarded){
+            if(profiled){auto* x=emit(loop,{0xe8,0,0,0,0});WriteRelative(x-4,reinterpret_cast<uintptr_t>(getter));jump(x,active);}
+            else{auto* x=emit(loop,{0x48,0x8b,0x3e,0x8b,0x47,0x10});jump(x,active);}
+        }else{
             jump(loop,island);
             StacklessGate gate(reinterpret_cast<uintptr_t>(island),data->bindings,data->epoch,
-                reinterpret_cast<uintptr_t>(active),reinterpret_cast<uintptr_t>(tail));
-            Check(gate.Code().size()<704,"individual gate capacity");
+                reinterpret_cast<uintptr_t>(active),reinterpret_cast<uintptr_t>(tail),chainSlot,
+                profiled?reinterpret_cast<uintptr_t>(getter):0);
+            Check(gate.Code().size()<448,"individual gate capacity");
+            Check(bool(gate.RelocatedReturn())==profiled,"relocated getter return identity");
             std::memcpy(island,gate.Code().data(),gate.Code().size());
-            std::cout<<"Individual stackless guard bytes="<<gate.Code().size()<<"\n";
+            std::cout<<"Individual "<<(profiled?"profiled":"official")<<" guard bytes="<<gate.Code().size()<<"\n";
         }
         // Actual machine call only when the individual gate admits it.
-        b=emit(active,{0x48,0x89,0xd9,0x48,0x89,0xfa,0x41,0x89,0xc0,0xff,0x53,0x18});
+        if(profiled){
+            b=emit(active,{0x3d,0x26,0x59,0x41,0x31,0x0f,0x85,0,0,0,0});
+            WriteRelative(b-4,reinterpret_cast<uintptr_t>(fail)); // original getter RAX preserved
+            b=emit(b,{0x48,0x8b,0x16,0x44,0x8b,0x42,0x10,0x48,0x89,0xd9,0xff,0x53,0x18});
+        }else b=emit(active,{0x48,0x89,0xd9,0x48,0x89,0xfa,0x41,0x89,0xc0,0xff,0x53,0x18});
         jump(b,tail);
-        b=emit(tail,{0x48,0x83,0xc6,0x08,0x48,0x3b,0x74,0x24,0x70,0x0f,0x85,0,0,0,0});
+        b=tail;
+        if(profiled){
+            b=emit(b,{0x81,0xff,0x78,0x56,0x34,0x12,0x0f,0x85,0,0,0,0});
+            WriteRelative(b-4,reinterpret_cast<uintptr_t>(fail)); // RDI untouched on both edges
+        }
+        b=emit(b,{0x48,0x83,0xc6,0x08,0x48,0x3b,0x74,0x24,0x70,0x0f,0x85,0,0,0,0});
         WriteRelative(b-4,reinterpret_cast<uintptr_t>(loop));jump(b,exit);
         emit(exit,{0x48,0x81,0xc4,0x80,0,0,0,0x5b,0x5e,0x5f,0xc3});
         run[i]=reinterpret_cast<Dispatch>(e);
@@ -111,7 +130,9 @@ void IndividualLoop(){
     Check(FlushInstructionCache(GetCurrentProcess(),p,4096)!=0,"individual flush");
     std::array<FakeContext,36> contexts{};
     std::array<uintptr_t,36> pointers{};
-    MultiArgs a;a.chain=reinterpret_cast<uintptr_t>(&a);a.begin=pointers.data();a.end=a.begin+pointers.size();
+    Chain chainFixture,foreignFixture;
+    MultiArgs a;a.chain=reinterpret_cast<uintptr_t>(chainFixture.bytes.data());a.begin=pointers.data();a.end=a.begin+pointers.size();
+    chainFixture.Vector(16,reinterpret_cast<uintptr_t>(a.begin),reinterpret_cast<uintptr_t>(a.end),reinterpret_cast<uintptr_t>(a.end));
     a.data=data;a.callback=&MultiInvoke;
     const auto thread=GetCurrentThreadId();
     for(size_t i=0;i<35;++i){
@@ -142,11 +163,25 @@ void IndividualLoop(){
     Check(a.calls==4&&a.used==4&&a.trace[3]==3,"completed individual wake reaches machine gate");
     a.record=false;a.calls=0;
     // Foreign chain using the same pointers still executes every callback.
-    auto chain=a.chain;a.chain+=16;run[1](&a);
+    auto chain=a.chain;a.chain=reinterpret_cast<uintptr_t>(foreignFixture.bytes.data());run[1](&a);
     Check(a.calls==36,"foreign chain identity");
     a.chain=chain;a.calls=0;
-    {DispatchEpoch::Invalidation invalidate(data->epoch);run[1](&a);}
-    Check(a.calls==36,"invalid epoch stock execution");
+    // Same emitted lookup, different exact stock replay and frame slot.
+    for(auto h:a.handles)Check(data->bindings.SetDemand(thread,h,false),"profiled sleep all");
+    Check(data->bindings.SetDemand(thread,a.handles[0],true),"profiled wake first");
+    a.record=true;a.wake=true;a.used=0;run[3](&a);
+    Check(a.calls==3&&a.used==3&&a.trace[0]==0&&a.trace[1]==99&&a.trace[2]==2,"profiled mixed same-dispatch order");
+    a.record=false;a.wake=false;a.calls=0;
+    chainFixture.bytes[CompiledChainView::GC]=std::byte{1};
+    run[1](&a);run[3](&a);Check(a.calls==72,"late GC obligation keeps all callbacks");
+    chainFixture.bytes[CompiledChainView::GC]=std::byte{0};a.calls=0;
+    chainFixture.Vector(80,0x8000,0x8008,0x8010);
+    run[1](&a);run[3](&a);Check(a.calls==72,"late Override keeps all callbacks");
+    chainFixture.Vector(80,0,0,0);a.calls=0;
+    run[2](&a);Check(a.calls==36,"profiled stock replay callback count");
+    a.calls=0;
+    {DispatchEpoch::Invalidation invalidate(data->epoch);run[1](&a);run[3](&a);}
+    Check(a.calls==72,"invalid epoch stock execution on both layouts");
     for(size_t i=0;i<35;++i){
         a.handles[i]=data->bindings.Bind(thread,data->epoch.Current(),
             {a.chain,reinterpret_cast<uintptr_t>(&contexts[i]),ObserverPhase::Before});
@@ -168,12 +203,12 @@ void IndividualLoop(){
         stock[i]=measure(run[0]);guard[i]=measure(run[1]);
     }
     Check(data->bindings.SetDemand(thread,a.handles[0],false),"one dormant entry");
-    a.chain+=16;
+    a.chain=reinterpret_cast<uintptr_t>(foreignFixture.bytes.data());
     for(auto& value:lookup)value=measure(run[1]);
     std::sort(stock.begin(),stock.end());std::sort(guard.begin(),guard.end());std::sort(lookup.begin(),lookup.end());
     std::cout<<"Individual guard synthetic ns/slot: stock="<<stock[2]
         <<", no sleepers="<<guard[2]<<", unknown chain with sleeper="<<lookup[2]<<"\n";
-    std::cout<<"Emitted individual guard: 36 -> 3 callback invocations, shared marshalling not eliminated (synthetic fixture) PASS\n";
+    std::cout<<"Both emitted individual guards: 36 -> 3 callback invocations, shared marshalling not eliminated (synthetic fixture) PASS\n";
     data->~MultiData();VirtualFree(p,0,MEM_RELEASE);
 }
 struct ColdProbeArgs {

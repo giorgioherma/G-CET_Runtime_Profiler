@@ -26,6 +26,7 @@ struct ModuleRef {
 };
 struct Discovery {std::atomic<uint8_t> armed{0};std::atomic<uint64_t> names{0};};
 struct Request {uintptr_t parent=0;uint64_t name=0;int32_t handle=0;};
+constexpr uint64_t IndividualHandleBit=uint64_t{1}<<30;
 static_assert(sizeof(Discovery)<=GuardArena::Bytes-GuardArena::DiscoveryOffset);
 static_assert(sizeof(std::atomic<uint8_t>)==1&&std::atomic<uint8_t>::is_always_lock_free);
 struct Session {
@@ -38,7 +39,7 @@ struct Session {
     ExecuteFn execute=nullptr;
     std::unique_ptr<GuardArena> arena;
     Discovery* discovery=nullptr;
-    std::unique_ptr<GuardTransaction<5>> patches;
+    std::unique_ptr<GuardTransaction<6>> patches;
     std::atomic<unsigned> scopes{0},handlers{0};
     std::atomic<bool> retiring{false};
 };
@@ -112,24 +113,35 @@ BeforeChainIdentity BeforeChain(const void* chain)noexcept{
     if(!Read(reinterpret_cast<uintptr_t>(chain),bytes))return {};
     return CompiledChainView::ReadBefore(reinterpret_cast<uintptr_t>(chain),bytes);
 }
-// Cold exact mixed-context discovery only. Until actual loop gates have
-// their independent live admission proof, never publish sleep from here.
-void ProbeMixedBefore(Session& s,const void* chain,uintptr_t expectedParent,uint64_t expectedName)noexcept{
+// Cold exact mixed-context discovery. Unknown/JIT frames or a foreign
+// invocation refuse; never guess a Context from target or vector count.
+uintptr_t ResolveMixedBefore(Session& s,const void* chain,uintptr_t expectedParent,uint64_t expectedName,
+                             uintptr_t& parent,uint64_t& name)noexcept{
     const auto view=BeforeChain(chain);
-    uintptr_t parent=0;uint64_t name=0;
     if(!Target(s,view,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
-        Status("mixed-before-target-refused");return;
+        Status("mixed-before-target-refused");return 0;
     }
     const auto* frame=BeforeFrame(s.layout->kind);
-    if(!frame){Status("mixed-before-frame-layout-refused");return;}
+    if(!frame){Status("mixed-before-frame-layout-refused");return 0;}
     const auto found=CaptureBeforeInvocation(reinterpret_cast<uintptr_t>(s.cet.h),*frame,view.chain);
     if(found.status!=BeforeFrameStatus::Found){
         std::snprintf(observerStatus,sizeof(observerStatus),"mixed-before-frame-refused code=%u",
-                      static_cast<unsigned>(found.status));return;
+                      static_cast<unsigned>(found.status));return 0;
     }
     const auto context=CompiledChainView::ReadBeforeContext(view,found.iterator,
         [](uintptr_t address,uintptr_t& value)noexcept{return Read(address,value);});
-    Status(context?"mixed-before-context-proven-skip-not-installed":"mixed-before-iterator-refused");
+    if(!context)Status("mixed-before-iterator-refused");
+    return context;
+}
+bool SetBindingDemand(Session& s,uint64_t h,bool active)noexcept{
+    if(h&IndividualHandleBit)
+        return s.arena->Individual().SetDemand(GetCurrentThreadId(),h&~IndividualHandleBit,active);
+    return s.arena->Binding().SetDemand(GetCurrentThreadId(),h,active);
+}
+bool ReleaseBinding(Session& s,uint64_t h)noexcept{
+    if(h&IndividualHandleBit)
+        return s.arena->Individual().Release(GetCurrentThreadId(),h&~IndividualHandleBit);
+    return s.arena->Binding().Release(GetCurrentThreadId(),h);
 }
 // Keep C++ mutex RAII in a separate function from the Windows SEH
 // callback scope. MSVC /EHsc rejects destructible locals in __try.
@@ -244,7 +256,7 @@ bool PrepareCode(Session& s){
     auto* p=s.arena->Base();const auto address=reinterpret_cast<uintptr_t>(p);
     s.discovery=new(p+GuardArena::DiscoveryOffset) Discovery;
     std::array<RUNTIME_FUNCTION,4> functions{};
-    std::array<GuardEdit,5> edits{};
+    std::array<GuardEdit,6> edits{};
     constexpr uint32_t Tail=2*GuardArena::GateStride;
     constexpr uint32_t BridgeThunk=Tail+1280,CallThunk=Tail+1024,ClearIsland=Tail,ClearInfo=Tail+768;
     AbsoluteTail(p+BridgeThunk,reinterpret_cast<uintptr_t>(&Bridge));
@@ -302,8 +314,46 @@ bool PrepareCode(Session& s){
     edits[4].address=image+layout.clear;edits[4].length=5;
     std::memcpy(edits[4].stock.data(),layout.clearStock.data(),5);
     edits[4].installed=Redirect(base+layout.clear,address+ClearIsland);
-    s.patches=std::make_unique<GuardTransaction<5>>(s.mutex,s.cet.h,MEM_IMAGE,edits);
-    return s.arena->Seal(functions,3);
+    // Extend the same CET-exclusive transaction. The actual individual
+    // Before loop has its own original completed frame, not a dispatcher
+    // frame or a profiler-owned execution bridge.
+    const auto* individual=IndividualBefore(layout.kind);
+    const auto* invocation=BeforeFrame(layout.kind);
+    GuardRequire(individual&&invocation,"individual Before layout unavailable");
+    constexpr uint32_t IndividualCode=Tail+1536,IndividualInfo=Tail+896;
+    GuardRequire(std::memcmp(image+individual->guard,individual->stock.data(),individual->length)==0,
+                 "individual Before stock bytes changed");
+    StacklessGate mixed(address+IndividualCode,s.arena->Individual(),s.arena->Epoch(),
+        base+individual->active,base+individual->next,static_cast<uint8_t>(invocation->chainStackOffset),
+        individual->getter?base+individual->getter:0);
+    GuardRequire(mixed.Code().size()<GuardArena::CodeBytes-IndividualCode,"individual gate capacity");
+    std::memcpy(p+IndividualCode,mixed.Code().data(),mixed.Code().size());
+    auto originalMixed=Original(base,individual->guard,invocation->start,invocation->unwind);
+    GuardRequire(originalMixed.EndAddress==invocation->end,"ExecuteChain frame extent changed");
+    auto mixedCompleted=Completed(base,originalMixed,individual->guard,
+        RVA(base,address+BridgeThunk),layout.personality);
+    GuardRequire(mixedCompleted.size()<128,"individual completed frame capacity");
+    std::memcpy(p+IndividualInfo,mixedCompleted.data(),mixedCompleted.size());
+    functions[3]={RVA(base,address+IndividualCode),RVA(base,address+IndividualCode+mixed.Code().size()),
+                  RVA(base,address+IndividualInfo)};
+    auto& mixedMap=s.arena->Map(3);
+    const auto* mixedInfo=reinterpret_cast<const uint8_t*>(base+originalMixed.UnwindData);
+    const size_t mixedEnd=4+2*((mixedInfo[2]+1)&~1u);
+    mixedMap.imageBase=base;mixedMap.original=originalMixed;mixedMap.island=functions[3];
+    mixedMap.originalPc=base+individual->guard;
+    mixedMap.originalHandler=reinterpret_cast<PEXCEPTION_ROUTINE>(base+layout.personality);
+    mixedMap.originalHandlerData=const_cast<uint8_t*>(mixedInfo+mixedEnd+4);
+    if(individual->getter){
+        GuardRequire(mixed.RelocatedReturn()!=0,"profiler getter return unavailable");
+        mixedMap.mode=ControlPcMode::GuardWithRelocatedReturn;
+        mixedMap.islandReturn=mixed.RelocatedReturn();
+        mixedMap.originalReturn=base+individual->active;
+    }
+    edits[5].address=image+individual->guard;edits[5].length=individual->length;
+    std::memcpy(edits[5].stock.data(),individual->stock.data(),individual->length);
+    edits[5].installed=Redirect(base+individual->guard,address+IndividualCode);
+    s.patches=std::make_unique<GuardTransaction<6>>(s.mutex,s.cet.h,MEM_IMAGE,edits);
+    return s.arena->Seal(functions,4);
 }
 void Disable(Session& s)noexcept {
     s.retiring.store(true,std::memory_order_release);
@@ -335,6 +385,7 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
             std::lock_guard requests(s->requestsLock);
             if(s->retiring||closed)return Refuse("retired-during-clear");
             s->arena->Binding().ResetAfterLockedClear();
+            s->arena->Individual().ResetAfterLockedClear();
             s->requests={};
             if(!s->arena->Epoch().CompleteLockedClear())return Refuse("clear-epoch-refused");
         }
@@ -422,13 +473,14 @@ int32_t BindObserverTarget(uintptr_t expectedParent,uint64_t expectedName)noexce
         Status(discoveryStatus);return 0;
     }
     const auto id=Chain(currentChain);
-    if(!id){
-        ProbeMixedBefore(*s,currentChain,expectedParent,expectedName);
-        return 0; // diagnostic only; existing Lua fallback remains authoritative
-    }
-    uintptr_t parent=0;uint64_t name=0;
-    if(!Target(*s,id,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
-        Status("bind-current-chain-identity-refused");return 0;
+    uintptr_t parent=0,context=0;uint64_t name=0;
+    if(id){
+        if(!Target(*s,id,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
+            Status("bind-current-chain-identity-refused");return 0;
+        }
+    }else{
+        context=ResolveMixedBefore(*s,currentChain,expectedParent,expectedName,parent,name);
+        if(!context)return 0;
     }
     std::lock_guard requests(s->requestsLock);
     if(!expectedParent){
@@ -440,16 +492,26 @@ int32_t BindObserverTarget(uintptr_t expectedParent,uint64_t expectedName)noexce
     if(!request||request->handle||!epoch.Current()||s->retiring||closed){
         Status("bind-target-not-pending");return 0;
     }
-    const auto handle=s->arena->Binding().Bind(GetCurrentThreadId(),epoch.Current(),id);
-    if(!handle||handle>INT32_MAX){
+    const auto token=epoch.Current();
+    const auto internal=id?s->arena->Binding().Bind(GetCurrentThreadId(),token,id):
+        s->arena->Individual().Bind(GetCurrentThreadId(),token,
+            {reinterpret_cast<uintptr_t>(currentChain),context,ObserverPhase::Before});
+    if(!internal||internal>=IndividualHandleBit){
+        // Preserve the positive Int32 ABI, with disjoint, never-reused
+        // sole/individual handle domains. Overflow cannot alias a lane.
+        if(internal){
+            if(id)s->arena->Binding().Release(GetCurrentThreadId(),internal);
+            else s->arena->Individual().Release(GetCurrentThreadId(),internal);
+        }
         *request={};RefreshDiscovery(*s);Status("bind-record-refused");return 0;
     }
+    const auto handle=internal|(id?0:IndividualHandleBit);
     if(s->retiring||closed){
-        s->arena->Binding().Release(GetCurrentThreadId(),handle);
+        ReleaseBinding(*s,handle);
         *request={};RefreshDiscovery(*s);Status("bind-lifetime-refused");return 0;
     }
     request->handle=static_cast<int32_t>(handle);RefreshDiscovery(*s);
-    Status("bound-exact-sole-before");return request->handle;
+    Status(id?"bound-exact-sole-before":"bound-exact-individual-before");return request->handle;
 }
 int32_t BindObserver() noexcept{return BindObserverTarget(0,0);}
 bool CancelObserverTarget(uintptr_t parent,uint64_t fullName)noexcept{
@@ -463,7 +525,7 @@ bool CancelObserverTarget(uintptr_t parent,uint64_t fullName)noexcept{
 bool SetObserverDemand(int32_t handle,bool active) noexcept {
     auto* s=session.load(std::memory_order_acquire);
     if(!s||s->retiring||closed)return Refuse("demand-no-live-session");
-    const bool ok=handle>0&&s->arena->Binding().SetDemand(GetCurrentThreadId(),static_cast<uint64_t>(handle),active);
+    const bool ok=handle>0&&SetBindingDemand(*s,static_cast<uint64_t>(handle),active);
     // Unique handles cannot authorize another record. Invalid/stale
     // transitions must not revoke a different target's live sleep state.
     Status(ok?(active?"wake-accepted":"sleep-accepted"):"demand-handle-refused");
@@ -473,7 +535,7 @@ bool ReleaseObserver(int32_t handle) noexcept {
     auto* s=session.load(std::memory_order_acquire);
     if(!s||handle<=0)return Refuse("release-no-session-or-handle");
     std::lock_guard requests(s->requestsLock);
-    const bool ok=s->arena->Binding().Release(GetCurrentThreadId(),static_cast<uint64_t>(handle));
+    const bool ok=ReleaseBinding(*s,static_cast<uint64_t>(handle));
     for(auto& r:s->requests)if(r.handle==handle){r={};break;}
     RefreshDiscovery(*s);
     Status(ok?"released":"release-handle-refused");return ok;

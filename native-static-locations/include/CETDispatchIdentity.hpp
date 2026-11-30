@@ -81,6 +81,22 @@ inline constexpr const BeforeInvocationFrame* BeforeFrame(ImageKind kind)noexcep
     return kind==ImageKind::Official?&OfficialBeforeFrame:
            kind==ImageKind::PinnedProfiler104?&PinnedProfilerBeforeFrame:nullptr;
 }
+// Exact compiled Before loop entry and original iterator-advance edge.
+struct IndividualBeforeSite {
+    uint32_t guard,active,next,getter;
+    uint8_t length;
+    std::array<uint8_t,6> stock;
+};
+inline constexpr IndividualBeforeSite OfficialIndividualBefore{
+    0x1093e0,0x1093e6,0x10961c,0,6,{0x48,0x8b,0x3e,0x8b,0x47,0x10}
+};
+inline constexpr IndividualBeforeSite PinnedProfilerIndividualBefore{
+    0x1148e0,0x1148e5,0x114a96,0xa36f0,5,{0xe8,0x0b,0xee,0xf8,0xff,0}
+};
+inline constexpr const IndividualBeforeSite* IndividualBefore(ImageKind kind)noexcept{
+    return kind==ImageKind::Official?&OfficialIndividualBefore:
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerIndividualBefore:nullptr;
+}
 inline constexpr const DispatchImageLayout* ImageLayout(ImageKind kind) noexcept {
     return kind==ImageKind::Official?&OfficialImage:
            kind==ImageKind::PinnedProfiler104?&PinnedProfilerImage:nullptr;

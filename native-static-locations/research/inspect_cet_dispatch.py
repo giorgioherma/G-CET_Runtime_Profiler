@@ -592,6 +592,22 @@ def prove_before_invocation_frame(pe, pdb, ins, start, end, unwind, profiler=Fal
     require(by[save].bytes.hex()==savebytes and by[setup[0]].bytes.hex()==setup[1],
             "mixed Before chain or iterator origin changed")
     require(by[tail].bytes.hex()=="4883c608","mixed Before iterator step changed")
+    if profiler:
+        # Actual profiler getter precedes every per-observer temporary.
+        # Its inputs do not depend on RAX/RCX: first writes precede any reads.
+        require(pe.read_rva(first,5).hex()=="e80beef8ff" and
+                by[first].operands[0].imm==0xa36f0,"profiled Before getter call changed")
+        require(pe.read_rva(0xa36f0,18).hex()=="4883ec288b0d8282310165488b0425580000",
+                "profiled getter scratch inputs changed")
+        require(pe.read_rva(0x1148e5,11).hex()=="0fb69088a400009083cf20",
+                "profiled active return/flags changed")
+        require(pe.read_rva(tail,18).hex()=="4883c608483b75904c8b75b80f8538feffff",
+                "profiled Before original next edge changed")
+        require(pe.read_rva(0x114aa8,10).hex()=="488b4d00ff159e2d4f00",
+                "profiled exit RCX kill/original unlock changed")
+        require(not any(x.group(CS_GRP_JUMP) and x.operands and x.operands[0].type==X86_OP_IMM and
+                        first<x.operands[0].imm<first+5 for x in ins),
+                "incoming edge inside profiled getter call")
     # RSI and RSP remain stable at both actual callback return PCs.
     # RBP is RSP+0x100 in both matched frames; check direct stack aliases.
     for x in ins:

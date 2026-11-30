@@ -18,21 +18,22 @@ struct Range { uint32_t begin, end; bool executable=true; };
 constexpr Range kOfficialRanges[] = {
     {0x1080b0, 0x108882}, // complete pure-script dispatch body
     {0x108890, 0x1092c8}, // complete native-stack dispatch body
-    {0x1092d0, 0x1092e0}, // ExecuteChain entry
+    {0x1092d0, 0x109fab}, // complete ExecuteChain, including individual Before edge
     {0x10adf0, 0x10ae00}, // Override entry
     {0x107ee0, 0x107f11}, // Clear prologue, acquisition and locked invalidation site
     {0x564a28, 0x564a8c}, // original GS/FH4 personality
     {0x6751c4, 0x6751e0, false}, // Clear unwind header/slots
     {0x675204, 0x675234, false}, // pure dispatch unwind/handler data
     {0x6752c4, 0x6752f0, false}, // native dispatch unwind/handler data
+    {0x675380, 0x6753a0, false}, // ExecuteChain completed frame and FH4 data
     {0x15f590, 0x15f5a0}  // ToLua entry
 };
 constexpr Range kProfilerRanges[] = {
     {0x113380,0x113c52},{0x113c60,0x1147d1},
-    {0x1147e0,0x1147f0},{0x116480,0x116490},
+    {0x1147e0,0x11545a},{0xa36f0,0xa3762},{0x116480,0x116490},
     {0x113160,0x1131a7},{0x5b51d0,0x5b5234},{0x5b5736,0x5b573c},
     {0x6ce230,0x6ce258,false},{0x6ce270,0x6ce2a0,false},
-    {0x6ce340,0x6ce370,false},{0x186b50,0x186b60}
+    {0x6ce340,0x6ce370,false},{0x6ce410,0x6ce434,false},{0x186b50,0x186b60}
 };
 struct ModuleRef {
     HMODULE value = nullptr;

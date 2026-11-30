@@ -426,4 +426,5 @@ using LiveObserverBinding=ObserverBindingTable<64>;
              e.sleeping.load(std::memory_order_acquire)==sleeping;
      }
  };
+using LiveIndividualObserverBinding=IndividualObserverBindings<256>;
 }

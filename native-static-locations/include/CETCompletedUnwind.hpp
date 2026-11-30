@@ -47,13 +47,13 @@ inline bool BuildCompletedFrameUnwind(std::span<const uint8_t> original,
     return true;
 }
 
-enum class ControlPcMode { FixedGuard, RelocatedReturn };
+enum class ControlPcMode { FixedGuard, RelocatedReturn, GuardWithRelocatedReturn };
 struct PersonalityMap {
     DWORD64 imageBase=0;
     RUNTIME_FUNCTION original{},island{};
     PEXCEPTION_ROUTINE originalHandler=nullptr;
     PVOID originalHandlerData=nullptr;
-    DWORD64 originalPc=0,islandReturn=0;
+    DWORD64 originalPc=0,islandReturn=0,originalReturn=0;
     ControlPcMode mode=ControlPcMode::FixedGuard;
 
     // One immutable plan per registered island. The exception handler
@@ -68,10 +68,14 @@ struct PersonalityMap {
            source.ControlPc<imageBase+island.BeginAddress||source.ControlPc>=imageBase+island.EndAddress)
             return false;
         DWORD64 pc=originalPc;
-        if(mode==ControlPcMode::RelocatedReturn){
-            if(source.ControlPc!=islandReturn&&source.ControlPc+1!=islandReturn)return false;
-            if(pc<islandReturn-source.ControlPc)return false;
-            pc-=islandReturn-source.ControlPc;
+        if(mode==ControlPcMode::RelocatedReturn||mode==ControlPcMode::GuardWithRelocatedReturn){
+            const bool relocated=source.ControlPc==islandReturn||source.ControlPc+1==islandReturn;
+            if(mode==ControlPcMode::RelocatedReturn&&!relocated)return false;
+            if(relocated){
+                if(mode==ControlPcMode::GuardWithRelocatedReturn)pc=originalReturn;
+                if(pc<islandReturn-source.ControlPc)return false;
+                pc-=islandReturn-source.ControlPc;
+            }
         }
         if(pc<imageBase+original.BeginAddress||pc>=imageBase+original.EndAddress)return false;
         mapped=source;
