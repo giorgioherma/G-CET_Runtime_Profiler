@@ -1471,6 +1471,46 @@ return {refresh=refresh}
             Check(process.ExitCode==0,"generated scalar observer execution: "+scenario);
         }
     }
+    // Dependency invalidation: different author boolean expressions use
+    // the same shared wake edges, and only the original guard decides sleep.
+    string AddDependencies(string source)=>source
+        .Replace("local function refresh(value)\n","local blocked = false\nlocal function refresh(value, block)\n    if block then blocked = true else blocked = false end\n",StringComparison.Ordinal)
+        .Replace("if not allowed then ","if not (allowed and not blocked) then ",StringComparison.Ordinal)
+        .Replace("function(value)\n        refresh(value)","function(value, block)\n        refresh(value, block)",StringComparison.Ordinal);
+    var dependencyGuard=AddDependencies(scalarGuard);
+    Check(dependencyGuard!=scalarGuard,"dependency fixture must differ");
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(dependencyGuard,out var dependencySource,out var dependencyProof,out var dependencyReason)&&
+        dependencyProof.Groups==2&&dependencyProof.Observers==3&&dependencyProof.Writers==4,
+        "multi-input guard proof: "+dependencyReason);
+    Check(dependencySource.Contains("__gcetScalarGuards.Register(1,{\"allowed\",\"blocked\"})",StringComparison.Ordinal)&&
+        dependencySource.Contains("if not (allowed and not blocked) then ",StringComparison.Ordinal),
+        "dependencies must not encode the predicate");
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(dependencySource,out var dependencyRepeat,out var dependencyRepeatProof,out _)&&
+        dependencyRepeat==dependencySource&&dependencyRepeatProof==dependencyProof,"dependency repeat");
+    var dependencyPartial=dependencySource.Replace("; __gcetScalarGuards.Sync(\"blocked\",false)","",StringComparison.Ordinal);
+    Check(dependencyPartial!=dependencySource&&GenericObserverGuardSource.TryMirrorScalarGuards(dependencyPartial,out var dependencyRestored,out _,out _)&&
+        dependencyRestored==dependencySource,"dependency partial writer completion");
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(AddDependencies(scalarSource),out var upgradedDependencies,out _,out _)&&
+        upgradedDependencies==dependencySource,"existing scalar helper migrates without duplicate lanes");
+    var unknownDependency=dependencyGuard.Replace("blocked = false end","blocked = readState() end",StringComparison.Ordinal);
+    Check(unknownDependency!=dependencyGuard&&GenericObserverGuardSource.TryMirrorScalarGuards(unknownDependency,out var independentScalar,out var independentProof,out _)&&
+        independentProof.Observers==1&&independentProof.Groups==1&&
+        !independentScalar.Contains("__gcetScalarGuards.Sync(\"blocked\"",StringComparison.Ordinal),
+        "unproven dependency refuses only affected lanes");
+    var dependencyDos=dependencyGuard.Replace("\n","\r\n",StringComparison.Ordinal);
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(dependencyDos,out var dependencyDosOutput,out _,out _)&&
+        GenericObserverGuardSource.TryMirrorScalarGuards(dependencyDosOutput,out var dependencyDosRepeat,out _,out _)&&
+        dependencyDosOutput==dependencyDosRepeat,"dependency CRLF repeat");
+    if(!privateSource)
+    {
+        var dependencyDir=Path.Combine(root,"observer-schedule");
+        File.WriteAllText(Path.Combine(dependencyDir,"Scalar.lua"),dependencySource);
+        var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+        psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteScalarGuard.lua");
+        psi.ArgumentList.Add(dependencyDir);psi.ArgumentList.Add("dependencies");
+        using var process=Process.Start(psi)!;process.WaitForExit();
+        Check(process.ExitCode==0,"generated dependency invalidation execution");
+    }
     Console.WriteLine("Generic scalar activation groups: independent phases, author wake, partial completion, source drift and repeat PASS");
     // Generic leading-guard recognition: no method/class/mod/name allowlist.
     var genericGuard="""

@@ -438,7 +438,7 @@ registerForEvent("onShutdown", __gcetDirectGuard.Cancel)
     // Reuse the existing direct guard implementation as a factory; do not
     // maintain a second implementation of preparation, wake or retirement.
     internal const string ScalarMarker="-- G-CET native scalar observer demand v1";
-    private static string ScalarHelper()
+    private static string ScalarHelper(bool dependencyInvalidation=false)
     {
         var old=DirectGuardHelper.Replace("\r\n","\n",StringComparison.Ordinal);
         const string start="local __gcetDirectGuard = {}\ndo\n";
@@ -446,7 +446,7 @@ registerForEvent("onShutdown", __gcetDirectGuard.Cancel)
         int a=old.IndexOf(start,StringComparison.Ordinal),b=old.IndexOf(end,StringComparison.Ordinal);
         if(a<0||b<a)throw new InvalidOperationException("Direct guard factory ownership changed.");
         var body=old[(a+start.Length)..b].Replace("__gcetDirectGuard","guard",StringComparison.Ordinal);
-        return ScalarMarker+"\nlocal __gcetScalarGuards = {}\ndo\n"+
+        var helper=ScalarMarker+"\nlocal __gcetScalarGuards = {}\ndo\n"+
             "    local groups = {}\n    local function makeGuard()\n        local guard = {}\n"+
             string.Join("\n",body.Split('\n').Select(line=>"    "+line))+
             "\n        return guard\n    end\n"+"""
@@ -481,12 +481,71 @@ registerForEvent("onShutdown", __gcetDirectGuard.Cancel)
 end
 -- G-CET native scalar observer demand end
 """;
+        if(!dependencyInvalidation)return helper;
+        // Preserve the exact older scalar helper for migration and for
+        // simple-polarity-only files. Multi-input guards share the same
+        // lane factory; their dependency list has no encoded predicate.
+        return helper.Replace("""
+            local group = groups[key]
+            if not group then group = {}; groups[key] = group end
+            group[#group+1] = {guard=guard, truthy=truthy}
+""","""
+            local function add(dep, polarity)
+                local group = groups[dep]
+                if not group then group = {}; groups[dep] = group end
+                group[#group+1] = {guard=guard, truthy=polarity}
+            end
+            if type(key) == "table" then
+                for i=1,#key do add(key[i],nil) end
+            else
+                add(key,truthy)
+            end
+""",StringComparison.Ordinal)
+            .Replace("if item.truthy == truthy then","if item.truthy == nil or item.truthy == truthy then",StringComparison.Ordinal)
+            .Replace("""
+        for _, group in pairs(groups) do
+            for i=1,#group do group[i].guard.Cancel() end
+        end
+""","""
+        for id, guard in pairs(__gcetScalarGuards) do
+            if type(id) == "number" then guard.Cancel() end
+        end
+""",StringComparison.Ordinal);
     }
     private static readonly Regex ScalarFragments=new(
-        """\G(?:__gcetScalarGuards\.Register\(\d+,"[A-Za-z_]\w*",(?:true|false)\); |if __gcetScalarGuards\[\d+\]\.entry then __gcetScalarGuards\[\d+\]\.entry\(\) end; |__gcetScalarGuards\[\d+\]\.Sleep\((?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),(?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),"(?:before|after)"\); |; __gcetScalarGuards\.Sync\("[A-Za-z_]\w*",(?:true|false)\))""",
+        """\G(?:__gcetScalarGuards\.Register\(\d+,(?:"[A-Za-z_]\w*",(?:true|false)|\{"[A-Za-z_]\w*"(?:,"[A-Za-z_]\w*")*\})\); |if __gcetScalarGuards\[\d+\]\.entry then __gcetScalarGuards\[\d+\]\.entry\(\) end; |__gcetScalarGuards\[\d+\]\.Sleep\((?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),(?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),"(?:before|after)"\); |; __gcetScalarGuards\.Sync\("[A-Za-z_]\w*",(?:true|false)\))""",
         RegexOptions.CultureInvariant);
-    private sealed record ScalarSite(int Registration,int Entry,int Return,string State,bool ActiveWhenTruthy,
-        string ClassLiteral,string MethodLiteral,string Phase);
+    private sealed record ScalarSite(int Registration,int Entry,int Return,string[] States,bool? ActiveWhenTruthy,
+        int[] ReadIndices,string ClassLiteral,string MethodLiteral,string Phase);
+
+    // Recognize the dependency set, not the truth value of the expression.
+    // No evaluation, calls, indexing, parameters, comparisons, or external
+    // state are admitted here. An iterative grammar avoids unbounded
+    // recursion on deeply nested author expressions.
+    private static bool TryScalarCondition(Match[] t,int first,out int then,out int[] reads)
+    {
+        then=-1;reads=Array.Empty<int>();
+        var found=new List<int>();
+        var operand=true;int nesting=0;
+        for(int i=first;i<t.Length;i++)
+        {
+            var v=t[i].Value;
+            if(operand)
+            {
+                if(v=="not")continue;
+                if(v=="("){nesting++;continue;}
+                if(!Name(t[i])&&!Literal(t[i]))return false;
+                if(Name(t[i]))found.Add(i);
+                operand=false;continue;
+            }
+            if(v==")"&&nesting>0){nesting--;continue;}
+            if(v is "and" or "or"){operand=true;continue;}
+            if(v=="then"&&nesting==0&&found.Count>0)
+            {then=i;reads=found.ToArray();return true;}
+            return false;
+        }
+        return false;
+    }
     internal sealed record ScalarMirrorResult(int Groups,int Observers,int Writers);
     internal static bool TryMirrorScalarGuards(string source,out string next,out ScalarMirrorResult result,out string reason)
     {
@@ -495,13 +554,15 @@ end
         // Do not compose two source-owned bridge families in one chunk.
         if(source.Contains(DirectMarker,StringComparison.Ordinal))return false;
         var nl=source.Contains("\r\n",StringComparison.Ordinal)?"\r\n":"\n";
-        var helper=(ScalarHelper()+"\n").Replace("\r\n","\n",StringComparison.Ordinal).Replace("\n",nl,StringComparison.Ordinal);
+        string Normalize(string helper)=>(helper+"\n").Replace("\r\n","\n",StringComparison.Ordinal).Replace("\n",nl,StringComparison.Ordinal);
         var candidate=source;
-        int start=candidate.IndexOf(helper,StringComparison.Ordinal);
-        if(start>=0)
+        bool strippedHelper=false;
+        foreach(var known in new[]{Normalize(ScalarHelper()),Normalize(ScalarHelper(true))}.Distinct(StringComparer.Ordinal))
         {
-            if(candidate.IndexOf(helper,start+helper.Length,StringComparison.Ordinal)>=0)return false;
-            candidate=candidate.Remove(start,helper.Length);
+            int start=candidate.IndexOf(known,StringComparison.Ordinal);
+            if(start<0)continue;
+            if(strippedHelper||candidate.IndexOf(known,start+known.Length,StringComparison.Ordinal)>=0)return false;
+            candidate=candidate.Remove(start,known.Length);strippedHelper=true;
         }
         if(candidate.Contains("__gcetScalarGuards",StringComparison.Ordinal))
         {
@@ -552,11 +613,17 @@ end
             int entry=p+1;
             if(At(t,entry,";"))entry++;
             if(!At(t,entry,"if"))continue;
-            int n=entry+1;bool truthy=At(t,n,"not");if(truthy)n++;
-            if(n>=t.Length||!Name(t[n])||!At(t,n+1,"then","return"))continue;
-            int last=n+3;if(At(t,last,";"))last++;
-            if(!At(t,last,"end")||t.Skip(i+8).Take(p-i-8).Any(x=>x.Value==t[n].Value))continue;
-            sites.Add(new(i,entry,n+2,t[n].Value,truthy,t[i+2].Value,t[i+4].Value,
+            if(!TryScalarCondition(t,entry+1,out var then,out var reads)||!At(t,then+1,"return"))continue;
+            int last=then+2;if(At(t,last,";"))last++;
+            var deps=reads.Select(j=>t[j].Value).Distinct(StringComparer.Ordinal).OrderBy(v=>v,StringComparer.Ordinal).ToArray();
+            if(!At(t,last,"end")||t.Skip(i+8).Take(p-i-8).Any(x=>deps.Contains(x.Value)))continue;
+            // Retain the existing precise single-scalar fast path. More
+            // general expressions wake on ANY relevant invalidation; only
+            // the original guard can decide whether to sleep again.
+            bool? polarity=null;
+            if(then==entry+2&&reads.Length==1)polarity=false;
+            else if(then==entry+3&&At(t,entry+1,"not")&&reads.Length==1)polarity=true;
+            sites.Add(new(i,entry,then+1,deps,polarity,reads,t[i+2].Value,t[i+4].Value,
                 t[i].Value=="ObserveAfter"?"after":"before"));
         }
         if(sites.Count==0)return false;
@@ -576,9 +643,10 @@ end
             if(last+3<t.Length&&Name(t[last+1])&&At(t,last+2,"=")&&!At(t,last+3,"="))return true;
             return EndsStatement(candidate,t,last);
         }
-        foreach(var grouping in sites.GroupBy(site=>site.State,StringComparer.Ordinal))
+        var guardReads=sites.SelectMany(site=>site.ReadIndices).ToHashSet();
+        foreach(var state in sites.SelectMany(site=>site.States).Distinct(StringComparer.Ordinal))
         {
-            string state=grouping.Key;
+            var grouping=sites.Where(site=>site.States.Contains(state));
             var uses=Enumerable.Range(0,t.Length).Where(i=>t[i].Groups["id"].Success&&t[i].Value==state).ToArray();
             var declarations=uses.Where(i=>i>0&&depth[i-1]==0&&At(t,i-1,"local",state,"=")&&
                 i+2<t.Length&&Literal(t[i+2])&&StartsLine(candidate,t[i-1])&&EndsStatement(candidate,t,i+2)).ToArray();
@@ -592,7 +660,7 @@ end
                 if(i<d){safe=false;break;}
                 // Statement-level truth test, including the common
                 // parenthesized first operand in a compound condition.
-                bool read=SimpleRead(t,i)||
+                bool read=guardReads.Contains(i)||SimpleRead(t,i)||
                     (At(t,i-3,"if","(","not",state,")","and")||At(t,i-3,"if","(","not",state,")","or")||
                      At(t,i-2,"if","(",state,")","and")||At(t,i-2,"if","(",state,")","or"))||
                     (At(t,i-1,"return",state)&&BoundaryAfter(i));
@@ -610,9 +678,13 @@ end
             // not evidence of frequency or measured savings.
             if(!safe||!writers.Any(w=>w.Truthy)||!writers.Any(w=>!w.Truthy))continue;
             groups.Add((state,d,writers));
-            matchedSites.AddRange(grouping);
         }
-        if(groups.Count==0)return false;
+        var proven=groups.Select(g=>g.Name).ToHashSet(StringComparer.Ordinal);
+        matchedSites.AddRange(sites.Where(site=>site.States.All(proven.Contains)));
+        if(matchedSites.Count==0)return false;
+        var used=matchedSites.SelectMany(site=>site.States).ToHashSet(StringComparer.Ordinal);
+        groups.RemoveAll(g=>!used.Contains(g.Name));
+        var helper=Normalize(ScalarHelper(matchedSites.Any(site=>site.ActiveWhenTruthy is null)));
         foreach(var group in groups)
         {
             foreach(var w in group.Writers)
@@ -631,8 +703,10 @@ end
         foreach(var site in matchedSites.OrderBy(x=>x.Registration))
         {
             var lane="__gcetScalarGuards["+ (++id) +"]";
-            insertions.Add((t[site.Registration].Index,"__gcetScalarGuards.Register("+id+",\""+site.State+
-                "\","+(site.ActiveWhenTruthy?"true":"false")+"); "));
+            var registration=site.ActiveWhenTruthy is bool polarity
+                ? "\""+site.States[0]+"\","+(polarity?"true":"false")
+                : "{"+string.Join(",",site.States.Select(s=>"\""+s+"\""))+"}";
+            insertions.Add((t[site.Registration].Index,"__gcetScalarGuards.Register("+id+","+registration+"); "));
             insertions.Add((t[site.Entry].Index,"if "+lane+".entry then "+lane+".entry() end; "));
             insertions.Add((t[site.Return].Index,lane+".Sleep("+site.ClassLiteral+","+site.MethodLiteral+",\""+site.Phase+"\"); "));
         }

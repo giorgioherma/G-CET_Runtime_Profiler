@@ -71,6 +71,34 @@ update(1/60);pair()
 assert(observers[1].asleep,"Before should bind and sleep")
 assert((not not observers[2].asleep)==(scenario~="missing-after"),"independent After capability")
 assert(binds==(scenario=="missing-after" and 1 or 2),"exact initial bindings")
+if scenario=="dependencies" then
+    -- Changing a dependency invalidates the original sleep decision even
+    -- if the new expression still returns early. No predicate is evaluated
+    -- by the bridge. Independent single-input lane remains precise.
+    fire(4,false,true)
+    assert(not observers[1].asleep and not observers[2].asleep)
+    pair()
+    assert(observers[1].asleep and observers[2].asleep and hits.before==0 and hits.after==0)
+    local old=transitions
+    local entries=observers[1].entries
+    fire(4,false,true);pair()
+    assert(transitions==old and observers[1].entries==entries,"unchanged dependencies remain asleep")
+    fire(4,true,true)
+    assert(not observers[1].asleep and not observers[2].asleep)
+    pair()
+    assert(observers[1].asleep and observers[2].asleep and hits.before==0 and hits.after==0)
+    update(1/60);pair()
+    assert(observers[3].asleep,"independent inverse lane sleeps")
+    fire(4,true,false)
+    assert(not observers[1].asleep and not observers[2].asleep and observers[3].asleep)
+    pair()
+    assert(hits.before==1 and hits.after==1 and observers[3].asleep)
+    fire(4,false,false);pair()
+    assert(observers[1].asleep and observers[2].asleep and not observers[3].asleep)
+    for _,fn in ipairs(shutdown)do fn()end
+    assert(next(handles)==nil and not observers[1].asleep and not observers[2].asleep,"dependency shutdown")
+    print("Dependency invalidation without mirrored predicate PASS");return
+end
 local beforeEntries=observers[1].entries
 local afterEntries=observers[2].entries
 local previous=transitions
