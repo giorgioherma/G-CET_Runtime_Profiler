@@ -1421,7 +1421,7 @@ registerForEvent("onInit", function()
     end)
 end)
 return {refresh=refresh}
-""";
+""".Replace("\r\n","\n",StringComparison.Ordinal);
     Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarGuard,out var scalarSource,out var scalarProof,out var scalarReason)&&
         scalarProof.Groups==1&&scalarProof.Observers==3&&scalarProof.Writers==2,
         "generic scalar group source admission: "+scalarReason);
@@ -1449,8 +1449,11 @@ return {refresh=refresh}
         scalarGuard+"\nlocal GetMod = other",
         scalarSource.Replace("group.lastTruth = truthy","group.lastTruth = not truthy")
     })
-        Check(!GenericObserverGuardSource.TryMirrorScalarGuards(unknown,out var scalarRefused,out _,out _)&&scalarRefused==unknown,
-            "unsafe or unknown scalar group must remain unchanged");
+    {
+        Check(unknown!=scalarGuard&&unknown!=scalarSource,"negative scalar fixture must actually mutate input");
+        Check(!GenericObserverGuardSource.TryMirrorScalarGuards(unknown,out var scalarRefused,out _,out var refusal)&&scalarRefused==unknown,
+            "unsafe or unknown scalar group must remain unchanged: "+refusal);
+    }
     var scalarExtended=scalarSource.Replace("return {refresh=refresh}","local function reset()\n    allowed = false\nend\nreturn {refresh=refresh,reset=reset}");
     Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarExtended,out var scalarExtendedOutput,out var scalarExtendedProof,out _)&&
         scalarExtendedProof.Writers==3&&scalarExtendedOutput.Contains("allowed = false; __gcetScalarGuards.Sync(\"allowed\",false)\nend\nreturn"),

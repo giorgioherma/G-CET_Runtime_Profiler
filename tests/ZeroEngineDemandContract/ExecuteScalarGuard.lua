@@ -99,4 +99,4 @@ assert(observers[1].asleep and hits.inverse==8)
 if scenario~="missing-after" then assert(observers[2].asleep)end
 for _,fn in ipairs(shutdown)do fn()end
 assert(next(handles)==nil and not observers[1].asleep and not observers[2].asleep and not observers[3].asleep,"shutdown releases every lane")
-print("Scalar groups "+scenario+" PASS")
+print("Scalar groups "..scenario.." PASS")
