@@ -1643,6 +1643,66 @@ return {refresh=refresh}
         using var process=Process.Start(psi)!;process.WaitForExit();
         Check(process.ExitCode==0,"generated dependency invalidation execution");
     }
+    var leadingGuard="""
+local type = "author type"
+local other = nil
+local allowed = false
+local settings = {enabled=false}
+local function refresh(value, enabled)
+    if value then
+        other, allowed = nil, true
+    else
+        other, allowed = nil, false
+    end
+    settings.enabled = enabled
+end
+registerForEvent("onInit", function()
+    Observe("ArbitraryClass", "Event", function()
+        if not allowed or not settings.enabled then return end
+        hit("before")
+    end)
+    ObserveAfter("ArbitraryClass", "Event", function()
+        if not allowed or not settings.enabled then return end
+        hit("after")
+    end)
+    ObserveAfter("OtherClass", "Event", function()
+        if allowed then return end
+        hit("inverse")
+    end)
+    Observe("WakeClass", "Event", function(value, enabled)
+        refresh(value, enabled)
+    end)
+end)
+return {refresh=refresh}
+""".Replace("\r\n","\n",StringComparison.Ordinal);
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(leadingGuard,out var leadingSource,out var leadingProof,out var leadingReason)&&
+        leadingProof.Groups==1&&leadingProof.Observers==3&&leadingProof.Writers==2&&
+        leadingSource.Contains("if not allowed then __gcetScalarGuards[1].Sleep(",StringComparison.Ordinal)&&
+        leadingSource.IndexOf(GenericObserverGuardSource.ScalarMarker,StringComparison.Ordinal)<leadingSource.IndexOf("local type = ",StringComparison.Ordinal),
+        "leading private scalar disjunction source admission: "+leadingReason);
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(leadingSource,out var leadingRepeat,out _,out _)&&leadingRepeat==leadingSource,
+        "leading disjunction repeat");
+    var leadingPartial=leadingSource.Replace("; __gcetScalarGuards.Sync(\"allowed\",true)","",StringComparison.Ordinal);
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(leadingPartial,out var leadingRepair,out _,out _)&&leadingRepair==leadingSource,
+        "leading disjunction partial writer completion");
+    foreach(var invalid in new[]{
+        leadingGuard.Replace("other, allowed = nil, true","other, allowed = nil, getState()"),
+        leadingGuard.Replace("local other = nil","other = nil"),
+        leadingGuard.Replace("other, allowed = nil, true","other, allowed = nil, true, getState()"),
+        leadingGuard.Replace("settings.enabled = enabled","settings.enabled = enabled\n    allowed = getState()")
+    })
+        Check(!GenericObserverGuardSource.TryMirrorScalarGuards(invalid,out var unchangedLeading,out _,out _)&&unchangedLeading==invalid,
+            "unsafe leading guard mutation must refuse");
+    if(!privateSource)
+    {
+        var leadingDir=Path.Combine(root,"observer-schedule");
+        File.WriteAllText(Path.Combine(leadingDir,"Scalar.lua"),leadingSource);
+        var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+        psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteScalarGuard.lua");
+        psi.ArgumentList.Add(leadingDir);psi.ArgumentList.Add("leading-disjunction");
+        using var process=Process.Start(psi)!;process.WaitForExit();
+        Check(process.ExitCode==0,"generated leading disjunction execution");
+    }
     Console.WriteLine("Generic scalar activation groups: independent phases, author wake, partial completion, source drift and repeat PASS");
     // Generic leading-guard recognition: no method/class/mod/name allowlist.
     var genericGuard="""

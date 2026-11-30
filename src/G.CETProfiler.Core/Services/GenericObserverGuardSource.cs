@@ -513,10 +513,28 @@ end
 """,StringComparison.Ordinal);
     }
     private static readonly Regex ScalarFragments=new(
-        """\G(?:__gcetScalarGuards\.Register\(\d+,(?:"[A-Za-z_]\w*",(?:true|false)|\{"[A-Za-z_]\w*"(?:,"[A-Za-z_]\w*")*\})\); |if __gcetScalarGuards\[\d+\]\.entry then __gcetScalarGuards\[\d+\]\.entry\(\) end; |__gcetScalarGuards\[\d+\]\.Sleep\((?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),(?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),"(?:before|after)"\); |; __gcetScalarGuards\.Sync\("[A-Za-z_]\w*",(?:true|false)\))""",
+        """\G(?:__gcetScalarGuards\.Register\(\d+,(?:"[A-Za-z_]\w*",(?:true|false)|\{"[A-Za-z_]\w*"(?:,"[A-Za-z_]\w*")*\})\); |if __gcetScalarGuards\[\d+\]\.entry then __gcetScalarGuards\[\d+\]\.entry\(\) end; |if not [A-Za-z_]\w* then __gcetScalarGuards\[\d+\]\.Sleep\((?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),(?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),"(?:before|after)"\); end; |__gcetScalarGuards\[\d+\]\.Sleep\((?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),(?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),"(?:before|after)"\); |; __gcetScalarGuards\.Sync\("[A-Za-z_]\w*",(?:true|false)\))""",
         RegexOptions.CultureInvariant);
     private sealed record ScalarSite(int Registration,int Entry,int Return,string[] States,bool? ActiveWhenTruthy,
-        int[] ReadIndices,string ClassLiteral,string MethodLiteral,string Phase);
+        int[] ReadIndices,string ClassLiteral,string MethodLiteral,string Phase,bool LeadingOnly=false);
+
+    // A false first private scalar in a short-circuit OR guard is sufficient
+    // for the original return, regardless of the remaining mutable fields.
+    // Never sleep on those fields: only the proven leading term authorizes it.
+    private static bool TryLeadingDisjunction(Match[] t,int first,out int then,out int[] reads)
+    {
+        then=-1;reads=Array.Empty<int>();
+        if(!At(t,first,"not")||first+2>=t.Length||!Name(t[first+1])||!At(t,first+2,"or"))
+            return false;
+        int i=first+2;
+        while(At(t,i,"or","not")&&i+2<t.Length&&Name(t[i+2]))
+        {
+            i+=3;
+            if(At(t,i,".")&&i+1<t.Length&&Name(t[i+1]))i+=2;
+            if(At(t,i,"then")){then=i;reads=[first+1];return true;}
+        }
+        return false;
+    }
 
     // Recognize the dependency set, not the truth value of the expression.
     // No evaluation, calls, indexing, parameters, comparisons, or external
@@ -590,12 +608,19 @@ end
                 (!At(t,i+1,"(")||(i>0&&t[i-1].Value is "local" or "function" or "." or ":")))
             {reason="OBSERVER_API_ALIAS_OR_REBIND";return false;}
         }
+        // A unique chunk-local type variable can safely shadow the builtin
+        // in author code if the bridge is defined before that declaration.
+        // Keep all other API rebinding refusals.
+        var typeDeclarations=Enumerable.Range(0,t.Length).Where(i=>
+            depth[i]==0&&At(t,i,"local","type","=")&&StartsLine(candidate,t[i])).ToArray();
+        int typeShadow=typeDeclarations.Length==1?typeDeclarations[0]:-1;
         // Do not accidentally capture an author-local replacement of the
         // framework APIs used by the shared bridge.
         for(int i=0;i<t.Length;i++)
             if(t[i].Value is "GetMod" or "pcall" or "type" or "pairs")
             {
                 if(i>0&&t[i-1].Value is "." or ":")continue;
+                if(t[i].Value=="type"&&typeShadow>=0&&i>typeShadow)continue;
                 if(At(t,i+1,"=")||(i>0&&t[i-1].Value is "local" or "function"))return false;
                 if(!At(t,i+1,"(")&&!(t[i].Value=="GetMod"&&i>=2&&At(t,i-2,"pcall","(","GetMod",",")))return false;
             }
@@ -613,7 +638,13 @@ end
             int entry=p+1;
             if(At(t,entry,";"))entry++;
             if(!At(t,entry,"if"))continue;
-            if(!TryScalarCondition(t,entry+1,out var then,out var reads)||!At(t,then+1,"return"))continue;
+            bool leadingOnly=false;
+            if(!TryScalarCondition(t,entry+1,out var then,out var reads))
+            {
+                if(!TryLeadingDisjunction(t,entry+1,out then,out reads))continue;
+                leadingOnly=true;
+            }
+            if(!At(t,then+1,"return"))continue;
             int last=then+2;if(At(t,last,";"))last++;
             var deps=reads.Select(j=>t[j].Value).Distinct(StringComparer.Ordinal).OrderBy(v=>v,StringComparer.Ordinal).ToArray();
             if(!At(t,last,"end")||t.Skip(i+8).Take(p-i-8).Any(x=>deps.Contains(x.Value)))continue;
@@ -621,10 +652,11 @@ end
             // general expressions wake on ANY relevant invalidation; only
             // the original guard can decide whether to sleep again.
             bool? polarity=null;
-            if(then==entry+2&&reads.Length==1)polarity=false;
+            if(leadingOnly)polarity=true;
+            else if(then==entry+2&&reads.Length==1)polarity=false;
             else if(then==entry+3&&At(t,entry+1,"not")&&reads.Length==1)polarity=true;
             sites.Add(new(i,entry,then+1,deps,polarity,reads,t[i+2].Value,t[i+4].Value,
-                t[i].Value=="ObserveAfter"?"after":"before"));
+                t[i].Value=="ObserveAfter"?"after":"before",leadingOnly));
         }
         if(sites.Count==0)return false;
         // Lua scalar values are not alias-mutable. Refuse any shadow,
@@ -643,6 +675,39 @@ end
             if(last+3<t.Length&&Name(t[last+1])&&At(t,last+2,"=")&&!At(t,last+3,"="))return true;
             return EndsStatement(candidate,t,last);
         }
+        // Accept atomic parallel assignment of bare locals only when all
+        // RHS values are literals and arity is exact. No callback or
+        // metamethod can run between the assignment and publication.
+        bool ParallelWrite(int i,out int end,out bool truthy)
+        {
+            end=-1;truthy=false;
+            int first=i;
+            while(first>=2&&At(t,first-1,",")&&Name(t[first-2]))first-=2;
+            if(first==0||!StartsLine(candidate,t[first])||
+               t[first-1].Value is "local" or "function" or "for" or "." or ":" or "," or ";")return false;
+            var names=new List<int>{first};int k=first+1;
+            while(At(t,k,",")&&k+1<t.Length&&Name(t[k+1]))
+            {names.Add(k+1);k+=2;}
+            if(names.Count<2||!At(t,k,"=")||!names.Contains(i)||
+               names.Select(j=>t[j].Value).Distinct(StringComparer.Ordinal).Count()!=names.Count)return false;
+            // All LHS names must be known chunk locals; otherwise an
+            // environment assignment could invoke author code.
+            foreach(var name in names)
+            {
+                var declarations=Enumerable.Range(0,first).Where(j=>
+                    depth[j]==0&&At(t,j,"local",t[name].Value,"=")).ToArray();
+                if(declarations.Length!=1)return false;
+            }
+            k++;
+            for(int j=0;j<names.Count;j++)
+            {
+                if(k>=t.Length||!Literal(t[k]))return false;
+                if(names[j]==i)truthy=t[k].Value=="true";
+                if(j+1<names.Count){if(!At(t,k+1,","))return false;k+=2;}
+            }
+            if(!BoundaryAfter(k))return false;
+            end=k;return true;
+        }
         var guardReads=sites.SelectMany(site=>site.ReadIndices).ToHashSet();
         foreach(var state in sites.SelectMany(site=>site.States).Distinct(StringComparer.Ordinal))
         {
@@ -653,6 +718,7 @@ end
             if(declarations.Length!=1)continue;
             int d=declarations[0];
             if(grouping.Any(site=>site.Registration<d))continue;
+            bool leading=grouping.Any(site=>site.LeadingOnly);
             var writers=new List<(int Index,bool Truthy)>();bool safe=true;
             foreach(int i in uses)
             {
@@ -664,14 +730,22 @@ end
                     (At(t,i-3,"if","(","not",state,")","and")||At(t,i-3,"if","(","not",state,")","or")||
                      At(t,i-2,"if","(",state,")","and")||At(t,i-2,"if","(",state,")","or"))||
                     (At(t,i-1,"return",state)&&BoundaryAfter(i));
+                if(leading&&i>0&&i+1<t.Length)
+                {
+                    int prior=i-1;if(t[prior].Value=="not")prior--;
+                    if(prior>=0&&t[prior].Value is ("if" or "elseif" or "and" or "or")&&
+                        t[i+1].Value is ("then" or "and" or "or"))read=true;
+                }
                 if(read)continue;
+                if(leading&&constructorDepth[i]==0&&ParallelWrite(i,out var parallelEnd,out var parallelTruthy))
+                {writers.Add((parallelEnd,parallelTruthy));continue;}
                 if(i+2>=t.Length||!At(t,i+1,"=")||!Literal(t[i+2])||!BoundaryAfter(i+2)||
                     constructorDepth[i]!=0||i==0||
                     !(t[i-1].Value is "then" or "else"||
                       StartsLine(candidate,t[i])&&!Continuation.Contains(t[i-1].Value)&&
                       t[i-1].Value is not ("local" or "for" or "function" or ";" or "return" or "if" or "elseif" or "while" or "until" or "not" or "#")))
                 {safe=false;break;}
-                writers.Add((i,t[i+2].Value=="true"));
+                writers.Add((i+2,t[i+2].Value=="true"));
             }
             // Avoid the initialization-only permanent-disable class. A
             // recurring active/inactive writer pair is source eligibility,
@@ -681,7 +755,7 @@ end
         }
         var proven=groups.Select(g=>g.Name).ToHashSet(StringComparer.Ordinal);
         matchedSites.AddRange(sites.Where(site=>site.States.All(proven.Contains)));
-        if(matchedSites.Count==0)return false;
+        if(matchedSites.Count==0||typeShadow>=0&&!matchedSites.Any(site=>site.LeadingOnly))return false;
         var used=matchedSites.SelectMany(site=>site.States).ToHashSet(StringComparer.Ordinal);
         groups.RemoveAll(g=>!used.Contains(g.Name));
         var helper=Normalize(ScalarHelper(matchedSites.Any(site=>site.ActiveWhenTruthy is null)));
@@ -694,7 +768,7 @@ end
                 // resulting state before any following author statement.
                 // A reentrant callback during publication sees the NEW
                 // predicate, and repeated identical writes are coalesced.
-                var rhs=t[w.Index+2];
+                var rhs=t[w.Index];
                 insertions.Add((rhs.Index+rhs.Length,
                     "; __gcetScalarGuards.Sync(\""+group.Name+"\","+literal+")"));
             }
@@ -708,9 +782,13 @@ end
                 : "{"+string.Join(",",site.States.Select(s=>"\""+s+"\""))+"}";
             insertions.Add((t[site.Registration].Index,"__gcetScalarGuards.Register("+id+","+registration+"); "));
             insertions.Add((t[site.Entry].Index,"if "+lane+".entry then "+lane+".entry() end; "));
-            insertions.Add((t[site.Return].Index,lane+".Sleep("+site.ClassLiteral+","+site.MethodLiteral+",\""+site.Phase+"\"); "));
+            var sleep=lane+".Sleep("+site.ClassLiteral+","+site.MethodLiteral+",\""+site.Phase+"\"); ";
+            if(site.LeadingOnly)sleep="if not "+site.States[0]+" then "+sleep+"end; ";
+            insertions.Add((t[site.Return].Index,sleep));
         }
-        insertions.Add((t[groups.Min(x=>x.Declaration)-1].Index,helper));
+        var helperAt=groups.Min(x=>x.Declaration)-1;
+        if(typeShadow>=0)helperAt=Math.Min(helperAt,typeShadow);
+        insertions.Add((t[helperAt].Index,helper));
         foreach(var insertion in insertions.OrderByDescending(x=>x.At))candidate=candidate.Insert(insertion.At,insertion.Code);
         next=candidate;result=new(groups.Count,id,groups.Sum(x=>x.Writers.Count));
         reason="REACTIVE_PRIVATE_SCALAR_GROUPS_PROVEN";return true;

@@ -71,6 +71,20 @@ update(1/60);pair()
 assert(observers[1].asleep,"Before should bind and sleep")
 assert((not not observers[2].asleep)==(scenario~="missing-after"),"independent After capability")
 assert(binds==(scenario=="missing-after" and 1 or 2),"exact initial bindings")
+if scenario=="leading-disjunction" then
+    fire(4,true,false)
+    assert(not observers[1].asleep and not observers[2].asleep,"literal parallel writer must wake")
+    pair()
+    assert(not observers[1].asleep and not observers[2].asleep and hits.before==0 and hits.after==0,
+        "unproven tail condition must never authorize sleep")
+    fire(4,true,true);pair()
+    assert(hits.before==1 and hits.after==1,"tail setting change must preserve delivery")
+    fire(4,false,true);pair()
+    assert(observers[1].asleep and observers[2].asleep,"proven leading condition sleeps")
+    for _,fn in ipairs(shutdown)do fn()end
+    assert(next(handles)==nil,"shutdown releases all handles")
+    print("Leading private disjunction with independent mutable tail PASS");return
+end
 if scenario=="dependencies" then
     -- Changing a dependency invalidates the original sleep decision even
     -- if the new expression still returns early. No predicate is evaluated
