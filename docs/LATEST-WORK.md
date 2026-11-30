@@ -188,3 +188,8 @@ Native location production adoption: extend its existing registration-demand gen
 #2729 (46443263702): zero-engine-lua-contract compilation failed CS0103 because lightweight source-linked project does not reference PassGeneratorService. Move the production staging test to existing full-core NativeReadReuseContract using its established reflection access; retain all source-level and executable registrar-free Lua tests. No runtime source change, no weakened contracts. Other #2729 jobs were in progress at review.
 
 #2730 (46443594390) 5/6 GREEN: package build, native-read (production library repair), zero-engine Lua (registrar-free load/delivery), evidence and deep reuse passed. Windows private-source job failed in the new direct library fixture before collection generation: raw-string CRLF prevented the LF-only closing-wrapper replacement, leaving unbalanced input. Normalize fixture before conversion; assert conversion, test LF and CRLF explicitly, keep exact NO_AUTHOR_CHUNK_LIFECYCLE assertion. No generator/runtime changes. Full private-source replay remains pending.
+
+
+## Nexus moderator review preparation — 2026-11-30
+
+Added [component review entry point](NEXUS-REVIEW.md) and README link to the exact GCO v1.2.7 #1165 archive, distinguishing historical/standalone package identity from integrated producer source and binaries. Documentation only; no native, managed, framework, version, stable release or CI trigger changes. The GCO-owned archive audit is separate; no submission or safety approval claimed.

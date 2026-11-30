@@ -1,0 +1,18 @@
+# Review of CET components in GCO v1.2.7
+
+Start with the [exact GCO review candidate](https://github.com/giorgioherma/Gs-Cyberpunk2077_Optimizations/blob/main/docs/review/NEXUS-REVIEW.md). The standalone release history and historical SECURITY/build notes describe earlier binaries; do not identify the integrated candidate by those old hashes.
+
+| Shipped component | Exact owner source | CI evidence |
+| --- | --- | --- |
+| CET Profiler + Resolver v1.3.4 | [6b4dfca4](https://github.com/giorgioherma/G-CET_Runtime_Profiler/tree/6b4dfca4187d458b7d2dcdf3a3a4d5149395ad5c) | [#2731, all six jobs](https://github.com/giorgioherma/G-CET_Runtime_Profiler/actions/runs/46449457345) |
+| Native profiler 2.16.1, target CET 1.37.1 | [ed79408c native builder](https://github.com/giorgioherma/G-CET_Runtime_Profiler/tree/ed79408c3e79335a379b2078416b4f244961a3a5/native-profiler-build/v2.11.0) | [#104](https://github.com/giorgioherma/G-CET_Runtime_Profiler/actions/runs/41358056913/artifacts/13103784896) |
+| G-Engine native service | [8720c523 native C++ source](https://github.com/giorgioherma/G-CET_Runtime_Profiler/tree/8720c5234a4e347ac237a2684bffba7b7a093cbe/native-static-locations) | [#130](https://github.com/giorgioherma/G-CET_Runtime_Profiler/actions/runs/46376850877/artifacts/15356638379) |
+
+The historical native builder directory is named v2.11.0, but the **actual manifest native version is 2.16.1**. The pinned source and producer CI, not directory name, determine the bytes.
+
+- Profiler DLL SHA-256: `9408a598fc5d3bc4f38f6a6cb78e0639eb829291aeb93d16dedcbe118b241045`. Temporarily installed as `bin/x64/plugins/cyber_engine_tweaks.asi` after verification/backup; format and bytes unchanged by rename. Original CET target 1.37.1 official hash is in the [exact owner MANIFEST](https://github.com/giorgioherma/G-CET_Runtime_Profiler/blob/6b4dfca4187d458b7d2dcdf3a3a4d5149395ad5c/MANIFEST.json).
+- G-Engine SHA-256: `dcac93d1ea1cc06b02d0fcc26a50074301eb8781e4e723080a6494d183ee33d5`. Standard RED4ext plugin loaded from generated optimization overlay at `red4ext/plugins/G-NativeRuntime/G-Engine.dll` with `G-Native.locations`. Not the temporary profiler. The older reference service in the standalone Resolver artifact is not the selected GCO binary.
+- Managed CET manager/Resolver are rebuilt by the GCO workflow from the exact owner source with .NET 10 retarget and declared GCO lifecycle adaptations. Native payload bytes are imported and hash-checked. See [GCO assembly script](https://github.com/giorgioherma/Gs-Cyberpunk2077_Optimizations/blob/4a087c5876244d58af2a7755920bc745405928cc/integrations/three-profiler-test/Build-Test.ps1).
+- [Lifecycle architecture](ARCHITECTURE.md), [build policy](HANDOFF/BUILD-PIPELINE.md), [source-aware semantic catalog](../resolver-knowledge/semantic-library.json), [security overview](../SECURITY.md). CET owner controls backup/restore, capture, attribution and Lua optimization. GCO orchestrates it.
+- Native inspection should include the actual profiler hook/patch source, LuaJIT GC instrumentation and G-Engine observer binding/identity, guard, invocation and cleanup sources. These instrument an offline single-player game and may trigger heuristic scanner findings; no scanner exemptions or claims of independent safety. Native CI and controlled tests do not establish all mod gameplay parity. The #2731 fix restores ordinary NC Delights observers in registrar-free libraries; live post-fix verification is separate.
+- Public source and test history remain available. Private third-party mod originals and game files are not included in this reviewer record. Exact archive inventory, licensing/permission review and Nexus acceptance are tracked centrally.

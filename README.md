@@ -4,6 +4,9 @@
 
 # G-CET Runtime Profiler
 
+**Integrated GCO moderator review:** [exact shipped source, owner builds and payload identity](docs/NEXUS-REVIEW.md) · [central review candidate](https://github.com/giorgioherma/Gs-Cyberpunk2077_Optimizations/blob/main/docs/review/NEXUS-REVIEW.md). The standalone/historical descriptions below are not the integrated GCO binary identity.
+
+
 **v1.3.1 development package — Profiler + Resolver + pinned native DLLs**
 
 **Development handoff:** [CORE — start every new development chat here](docs/HANDOFF/CORE.md), [LATEST WORK — active task](docs/LATEST-WORK.md), [build pipeline](docs/HANDOFF/BUILD-PIPELINE.md), [product status](docs/product/PRODUCT-STATUS.md), and [deep handoff index](docs/HANDOFF/README.md). Product **1.3.1** coordinates the standalone Profiler and Resolver with the manifest-pinned native CET DLL and the compatible compiled-location native service. Resolver applies generic 0-Engine work, native integration, then semantic behavior changes against staged Lua; historical Lua SHA and provenance labels do not gate optimization. Native integrity and exact profiler-original restoration remain verified. Gameplay and performance still require in-game validation.
