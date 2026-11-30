@@ -432,4 +432,214 @@ registerForEvent("onShutdown", __gcetDirectGuard.Cancel)
         next=candidate;reason="PRIVATE_GUARD_MUTATIONS_PROVEN";return true;
     }
 
+    // Shared scalar activation source: discover private state ownership, not
+    // scanner/keybind/UI/mod names. All eligible observers of the same flag
+    // share ONE mutation edge but independently own native callback tickets.
+    // Reuse the existing direct guard implementation as a factory; do not
+    // maintain a second implementation of preparation, wake or retirement.
+    internal const string ScalarMarker="-- G-CET native scalar observer demand v1";
+    private static string ScalarHelper()
+    {
+        var old=DirectGuardHelper.Replace("\r\n","\n",StringComparison.Ordinal);
+        const string start="local __gcetDirectGuard = {}\ndo\n";
+        const string end="\nend\nregisterForEvent(\"onShutdown\", __gcetDirectGuard.Cancel)";
+        int a=old.IndexOf(start,StringComparison.Ordinal),b=old.IndexOf(end,StringComparison.Ordinal);
+        if(a<0||b<a)throw new InvalidOperationException("Direct guard factory ownership changed.");
+        var body=old[(a+start.Length)..b].Replace("__gcetDirectGuard","guard",StringComparison.Ordinal);
+        return ScalarMarker+"\nlocal __gcetScalarGuards = {}\ndo\n"+
+            "    local groups = {}\n    local function makeGuard()\n        local guard = {}\n"+
+            string.Join("\n",body.Split('\n').Select(line=>"    "+line))+
+            "\n        return guard\n    end\n"+"""
+    function __gcetScalarGuards.Register(id, key, truthy)
+        local guard = __gcetScalarGuards[id]
+        if not guard then
+            guard = makeGuard()
+            __gcetScalarGuards[id] = guard
+            local group = groups[key]
+            if not group then group = {}; groups[key] = group end
+            group[#group+1] = {guard=guard, truthy=truthy}
+        end
+        guard.BeforeRegister()
+    end
+    function __gcetScalarGuards.Sync(key, truthy)
+        local group = groups[key]
+        if not group or group.lastTruth == truthy then return end
+        group.lastTruth = truthy
+        for i=1,#group do
+            local item = group[i]
+            if item.truthy == truthy then
+                item.guard.Begin()
+                item.guard.End()
+            end
+        end
+    end
+    registerForEvent("onShutdown", function()
+        for _, group in pairs(groups) do
+            for i=1,#group do group[i].guard.Cancel() end
+        end
+    end)
+end
+-- G-CET native scalar observer demand end
+""";
+    }
+    private static readonly Regex ScalarFragments=new(
+        """\G(?:__gcetScalarGuards\.Register\(\d+,"[A-Za-z_]\w*",(?:true|false)\); |if __gcetScalarGuards\[\d+\]\.entry then __gcetScalarGuards\[\d+\]\.entry\(\) end; |__gcetScalarGuards\[\d+\]\.Sleep\((?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),(?:"[^"\\\r\n]+"|'[^'\\\r\n]+'),"(?:before|after)"\); |; __gcetScalarGuards\.Sync\("[A-Za-z_]\w*",(?:true|false)\))""",
+        RegexOptions.CultureInvariant);
+    private sealed record ScalarSite(int Registration,int Entry,int Return,string State,bool ActiveWhenTruthy,
+        string ClassLiteral,string MethodLiteral,string Phase);
+    internal sealed record ScalarMirrorResult(int Groups,int Observers,int Writers);
+    internal static bool TryMirrorScalarGuards(string source,out string next,out ScalarMirrorResult result,out string reason)
+    {
+        next=source;result=new(0,0,0);reason="NO_REACTIVE_SCALAR_GUARD";
+        if(!source.Contains("Observe",StringComparison.Ordinal)||!source.Contains("then",StringComparison.Ordinal))return false;
+        // Do not compose two source-owned bridge families in one chunk.
+        if(source.Contains(DirectMarker,StringComparison.Ordinal))return false;
+        var nl=source.Contains("\r\n",StringComparison.Ordinal)?"\r\n":"\n";
+        var helper=(ScalarHelper()+"\n").Replace("\r\n","\n",StringComparison.Ordinal).Replace("\n",nl,StringComparison.Ordinal);
+        var candidate=source;
+        int start=candidate.IndexOf(helper,StringComparison.Ordinal);
+        if(start>=0)
+        {
+            if(candidate.IndexOf(helper,start+helper.Length,StringComparison.Ordinal)>=0)return false;
+            candidate=candidate.Remove(start,helper.Length);
+        }
+        if(candidate.Contains("__gcetScalarGuards",StringComparison.Ordinal))
+        {
+            var tokens=Lex.Matches(candidate).Cast<Match>().Where(m=>!m.Groups["comment"].Success).ToArray();
+            var parts=new List<Match>();
+            int end=0;
+            foreach(var token in tokens)
+            {
+                if(token.Index<end||token.Value is not ("if" or "__gcetScalarGuards" or ";"))continue;
+                var m=ScalarFragments.Match(candidate,token.Index);
+                if(m.Success&&m.Index==token.Index){parts.Add(m);end=m.Index+m.Length;}
+            }
+            foreach(var m in parts.OrderByDescending(m=>m.Index))candidate=candidate.Remove(m.Index,m.Length);
+        }
+        if(candidate.Contains("__gcetScalarGuards",StringComparison.Ordinal)||candidate.Contains(ScalarMarker,StringComparison.Ordinal))
+        {reason="UNKNOWN_SCALAR_BRIDGE_FRAGMENT";return false;}
+        var t=Lex.Matches(candidate).Cast<Match>().Where(m=>!m.Groups["comment"].Success).ToArray();
+        if(!Depths(t,out var depth)){reason="UNBALANCED_SOURCE";return false;}
+        if(t.Any(x=>x.Groups["id"].Success&&x.Value is "debug" or "getupvalue" or "setupvalue" or "upvaluejoin" or
+            "getfenv" or "setfenv" or "_G" or "_ENV" or "ffi" or "load" or "loadstring" or "loadfile" or "dofile" or "goto"))
+        {reason="REFLECTION_OR_DYNAMIC_ENVIRONMENT";return false;}
+        for(int i=0;i<t.Length;i++)
+        {
+            if((Observer(t[i].Value)||t[i].Value=="registerForEvent")&&
+                (!At(t,i+1,"(")||(i>0&&t[i-1].Value is "local" or "function" or "." or ":")))
+            {reason="OBSERVER_API_ALIAS_OR_REBIND";return false;}
+        }
+        // Do not accidentally capture an author-local replacement of the
+        // framework APIs used by the shared bridge.
+        for(int i=0;i<t.Length;i++)
+            if(t[i].Value is "GetMod" or "pcall" or "type" or "pairs")
+            {
+                if(i>0&&t[i-1].Value is "." or ":")continue;
+                if(At(t,i+1,"=")||(i>0&&t[i-1].Value is "local" or "function"))return false;
+                if(!At(t,i+1,"(")&&!(t[i].Value=="GetMod"&&i>=2&&At(t,i-2,"pcall","(","GetMod",",")))return false;
+            }
+        var sites=new List<ScalarSite>();
+        for(int i=0;i+8<t.Length;i++)
+        {
+            if(t[i].Value is not ("Observe" or "ObserveBefore" or "ObserveAfter")||
+                !StartsLine(candidate,t[i])||(i>0&&(Continuation.Contains(t[i-1].Value)||
+                    t[i-1].Value is "return" or "local" or "function" or "if" or "elseif" or "while" or "until" or "not" or "#"))||
+                !At(t,i+1,"(")||!DirectString(t[i+2])||
+                !At(t,i+3,",")||!DirectString(t[i+4])||!At(t,i+5,",","function","("))continue;
+            int p=i+8;
+            while(p<t.Length&&(Name(t[p])||t[p].Value is "," or "."))p++;
+            if(!At(t,p,")"))continue;
+            int entry=p+1;
+            if(At(t,entry,";"))entry++;
+            if(!At(t,entry,"if"))continue;
+            int n=entry+1;bool truthy=At(t,n,"not");if(truthy)n++;
+            if(n>=t.Length||!Name(t[n])||!At(t,n+1,"then","return"))continue;
+            int last=n+3;if(At(t,last,";"))last++;
+            if(!At(t,last,"end")||t.Skip(i+8).Take(p-i-8).Any(x=>x.Value==t[n].Value))continue;
+            sites.Add(new(i,entry,n+2,t[n].Value,truthy,t[i+2].Value,t[i+4].Value,
+                t[i].Value=="ObserveAfter"?"after":"before"));
+        }
+        if(sites.Count==0)return false;
+        // Lua scalar values are not alias-mutable. Refuse any shadow,
+        // rebinding, nonliteral assignment, multiassignment, table field,
+        // or expression use outside this exact restricted read grammar.
+        var insertions=new List<(int At,string Code)>();
+        var matchedSites=new List<ScalarSite>();
+        var groups=new List<(string Name,int Declaration,List<(int Index,bool Truthy)> Writers)>();
+        int[] constructorDepth=new int[t.Length];int curly=0;
+        for(int i=0;i<t.Length;i++)
+        {constructorDepth[i]=curly;if(t[i].Value=="{")curly++;else if(t[i].Value=="}")curly--;}
+        bool BoundaryAfter(int last)
+        {
+            if(last+1==t.Length||t[last+1].Value is "end" or "else" or "elseif" or "return" or ";")return true;
+            // Lua permits a new bare assignment on the same line.
+            if(last+3<t.Length&&Name(t[last+1])&&At(t,last+2,"=")&&!At(t,last+3,"="))return true;
+            return EndsStatement(candidate,t,last);
+        }
+        foreach(var grouping in sites.GroupBy(site=>site.State,StringComparer.Ordinal))
+        {
+            string state=grouping.Key;
+            var uses=Enumerable.Range(0,t.Length).Where(i=>t[i].Groups["id"].Success&&t[i].Value==state).ToArray();
+            var declarations=uses.Where(i=>i>0&&depth[i-1]==0&&At(t,i-1,"local",state,"=")&&
+                i+2<t.Length&&Literal(t[i+2])&&StartsLine(candidate,t[i-1])&&EndsStatement(candidate,t,i+2)).ToArray();
+            if(declarations.Length!=1)continue;
+            int d=declarations[0];
+            if(grouping.Any(site=>site.Registration<d))continue;
+            var writers=new List<(int Index,bool Truthy)>();bool safe=true;
+            foreach(int i in uses)
+            {
+                if(i==d)continue;
+                if(i<d){safe=false;break;}
+                // Statement-level truth test, including the common
+                // parenthesized first operand in a compound condition.
+                bool read=SimpleRead(t,i)||
+                    (At(t,i-3,"if","(","not",state,")","and")||At(t,i-3,"if","(","not",state,")","or")||
+                     At(t,i-2,"if","(",state,")","and")||At(t,i-2,"if","(",state,")","or"))||
+                    (At(t,i-1,"return",state)&&BoundaryAfter(i));
+                if(read)continue;
+                if(i+2>=t.Length||!At(t,i+1,"=")||!Literal(t[i+2])||!BoundaryAfter(i+2)||
+                    constructorDepth[i]!=0||i==0||
+                    !(t[i-1].Value is "then" or "else"||
+                      StartsLine(candidate,t[i])&&!Continuation.Contains(t[i-1].Value)&&
+                      t[i-1].Value is not ("local" or "for" or "function" or ";" or "return" or "if" or "elseif" or "while" or "until" or "not" or "#")))
+                {safe=false;break;}
+                writers.Add((i,t[i+2].Value=="true"));
+            }
+            // Avoid the initialization-only permanent-disable class. A
+            // recurring active/inactive writer pair is source eligibility,
+            // not evidence of frequency or measured savings.
+            if(!safe||!writers.Any(w=>w.Truthy)||!writers.Any(w=>!w.Truthy))continue;
+            groups.Add((state,d,writers));
+            matchedSites.AddRange(grouping);
+        }
+        if(groups.Count==0)return false;
+        foreach(var group in groups)
+        {
+            foreach(var w in group.Writers)
+            {
+                var literal=w.Truthy?"true":"false";
+                // Private literal assignment cannot reenter. Publish the
+                // resulting state before any following author statement.
+                // A reentrant callback during publication sees the NEW
+                // predicate, and repeated identical writes are coalesced.
+                var rhs=t[w.Index+2];
+                insertions.Add((rhs.Index+rhs.Length,
+                    "; __gcetScalarGuards.Sync(\""+group.Name+"\","+literal+")"));
+            }
+        }
+        int id=0;
+        foreach(var site in matchedSites.OrderBy(x=>x.Registration))
+        {
+            var lane="__gcetScalarGuards["+ (++id) +"]";
+            insertions.Add((t[site.Registration].Index,"__gcetScalarGuards.Register("+id+",\""+site.State+
+                "\","+(site.ActiveWhenTruthy?"true":"false")+"); "));
+            insertions.Add((t[site.Entry].Index,"if "+lane+".entry then "+lane+".entry() end; "));
+            insertions.Add((t[site.Return].Index,lane+".Sleep("+site.ClassLiteral+","+site.MethodLiteral+",\""+site.Phase+"\"); "));
+        }
+        insertions.Add((t[groups.Min(x=>x.Declaration)-1].Index,helper));
+        foreach(var insertion in insertions.OrderByDescending(x=>x.At))candidate=candidate.Insert(insertion.At,insertion.Code);
+        next=candidate;result=new(groups.Count,id,groups.Sum(x=>x.Writers.Count));
+        reason="REACTIVE_PRIVATE_SCALAR_GROUPS_PROVEN";return true;
+    }
+
 }

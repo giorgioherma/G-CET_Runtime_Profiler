@@ -1936,9 +1936,33 @@ foreach ($scheduleDemand in $observerScheduleTransforms) {
         throw 'Observer preparation lost canonical activation ownership.'
     }
 }
+$scalarDemandTransforms = @($generatedManifest.transforms | Where-Object {
+    $_.type -eq 'NATIVE_SCALAR_OBSERVER_DEMAND'
+})
+foreach ($scalarDemand in $scalarDemandTransforms) {
+    if ([string]$scalarDemand.contract -ne 'GCET_NATIVE_SCALAR_OBSERVER_DEMAND_V1' -or
+        !$scalarDemand.sourceProof -or $scalarDemand.extraObserverRegistrations -or
+        $scalarDemand.callbackOrCadenceChanged -or [int]$scalarDemand.activationGroups -lt 1 -or
+        [int]$scalarDemand.observerLanes -lt 1 -or [int]$scalarDemand.writerEdges -lt 2 -or
+        [string]$scalarDemand.nativeCapability -ne 'OPTIONAL_EXACT_TICKET_ABI') {
+        throw 'Scalar observer demand manifest lost exact source ownership.'
+    }
+    $scalarArchive=[IO.Compression.ZipFile]::OpenRead($resolved.pass.ZipPath)
+    try {
+        $scalarEntry=$scalarArchive.GetEntry('bin/x64/plugins/cyber_engine_tweaks/mods/'+[string]$scalarDemand.file)
+        if ($null -eq $scalarEntry) { throw 'Scalar observer source missing from generated pass.' }
+        $reader=[IO.StreamReader]::new($scalarEntry.Open())
+        try { $scalarText=$reader.ReadToEnd() } finally { $reader.Dispose() }
+        if ([regex]::Matches($scalarText,'__gcetScalarGuards\.Register\(\d+,').Count -ne [int]$scalarDemand.observerLanes -or
+            [regex]::Matches($scalarText,'__gcetScalarGuards\[\d+\]\.Sleep\(').Count -ne [int]$scalarDemand.observerLanes -or
+            [regex]::Matches($scalarText,'__gcetScalarGuards\.Sync\("').Count -ne [int]$scalarDemand.writerEdges) {
+            throw 'Scalar observer packaged writer/registration coverage mismatch.'
+        }
+    } finally { $scalarArchive.Dispose() }
+}
 $expectedPassTransforms = $expectedGenericTransforms + $expectedSharedTransforms +
     $nativeReadReuseTransforms.Count + $readCoordinatorTransforms.Count + $poseReaderTransforms.Count +
-    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count + $lazyDemandTransforms.Count + $observerScheduleTransforms.Count
+    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count + $lazyDemandTransforms.Count + $observerScheduleTransforms.Count + $scalarDemandTransforms.Count
 if ([int]$resolved.pass.TransformCount -ne $expectedPassTransforms) {
     if (Test-Path -LiteralPath $resolved.pass.ManifestPath -PathType Leaf) {
         $failedManifest = Get-Content -LiteralPath $resolved.pass.ManifestPath -Raw | ConvertFrom-Json

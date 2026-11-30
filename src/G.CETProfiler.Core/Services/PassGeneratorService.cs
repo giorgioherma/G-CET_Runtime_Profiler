@@ -271,6 +271,21 @@ public static class PassGeneratorService
         var methodLookupRepairs=ZeroEngineMethodResolutionSource.TryStage(
             modsRoot,staged,appliedTransformsByFile,transformManifest,skipped);
 
+        // Generic scalar activation signals: use the final generic source,
+        // discover each actual private flag and its observers, never a mod
+        // roster or a scanner/keybind lookup. No native capability, no hooks.
+        // The later source-owner writer re-proves any affected mirror.
+        var scalarObserverTransforms=0;
+        if(observerDemandIntegrated &&
+            fixedRuntime.Files.TryGetValue(ZeroEngineDemandSource.InitPath,out var scalarHostBytes))
+        {
+            var scalarHost=NativeReadReuseSource.Decode(scalarHostBytes);
+            if(ZeroEngineObserverDemandSource.TryScheduleBindingHost(scalarHost,out var scalarHostProof)&&
+                scalarHostProof==scalarHost)
+                scalarObserverTransforms=TryStageScalarObserverDemand(
+                    modsRoot,staged,appliedTransformsByFile,transformManifest,skipped);
+        }
+
         // NATIVE STATIC-LOCATION INVENTORY: inspect final generic source and
         // immutable author/REDscript coordinate definitions BEFORE handpicked
         // semantic source processing. Location entries are passive data, not
@@ -462,6 +477,7 @@ public static class PassGeneratorService
                 selection = "MEASURED_GENERIC_PLUS_SOURCE_PROVEN_SEMANTIC_CANDIDATES_FROM_G-CET_Resolver.json",
                 nativeReadReuseContract = NativeReadReuseSource.Contract,
                 nativeReadReuseAppliedOccurrences = nativeReadReuseCount,
+                nativeScalarObserverDemandFiles = scalarObserverTransforms,
                 sourceOwnedGenericReadCoordinatorStages = genericReadWorkers,
                 personalEnglishOnlyHotscenesStages = englishOnlyHotscenes,
                 sourceOwnedMalformedProviderFilesRepaired = repairedProviderFiles,
@@ -2296,6 +2312,50 @@ public static class PassGeneratorService
         lines.Add($"{indent}if not __gcetRouted_{candidate.RegistrationId} then Observe(\"PlayerPuppet\", \"OnAction\", {functionName}) end");
 
         return string.Join("\n", lines);
+    }
+
+    private static int TryStageScalarObserverDemand(string modsRoot,Dictionary<string,byte[]> staged,
+        Dictionary<string,int> counts,List<object> manifest,List<object> skipped)
+    {
+        var applied=0;
+        foreach(var path in Directory.EnumerateFiles(modsRoot,"*.lua",SearchOption.AllDirectories)
+            .OrderBy(x=>x,StringComparer.OrdinalIgnoreCase))
+        {
+            var rel=Path.GetRelativePath(modsRoot,path).Replace('\\','/');
+            var owner=rel.Split('/')[0];
+            if(owner.Equals("0-Engine",StringComparison.OrdinalIgnoreCase)||
+                owner.Equals("G-GC",StringComparison.OrdinalIgnoreCase)||
+                owner.Equals("G-CET",StringComparison.OrdinalIgnoreCase)||
+                ModOptimizationBlacklist.IsBlacklistedPath(rel)||
+                !CetModPresence.HasInstalledSource(modsRoot,rel))continue;
+            var input=staged.TryGetValue(rel,out var existing)?existing:File.ReadAllBytes(path);
+            var source=NativeReadReuseSource.Decode(input);
+            if(!GenericObserverGuardSource.TryMirrorScalarGuards(source,out var output,out var result,out var reason))
+            {
+                if(source.Contains(GenericObserverGuardSource.ScalarMarker,StringComparison.Ordinal))
+                    skipped.Add(new {type="NATIVE_SCALAR_OBSERVER_DEMAND",file=rel,reason});
+                continue;
+            }
+            if(output==source)continue;
+            var budget=LuaLocalBudgetAnalyzer.Analyze(output);
+            if(budget.MaxActiveLocals>LuaLocalBudgetAnalyzer.Limit)
+            {
+                skipped.Add(new {type="NATIVE_SCALAR_OBSERVER_DEMAND",file=rel,reason="LUA_LOCAL_LIMIT",
+                    peak=budget.MaxActiveLocals});
+                continue;
+            }
+            var bytes=Encoding.UTF8.GetBytes(output);
+            if(input.Length>=3&&input[0]==0xef&&input[1]==0xbb&&input[2]==0xbf)bytes=[0xef,0xbb,0xbf,..bytes];
+            staged[rel]=bytes;
+            counts[rel]=counts.GetValueOrDefault(rel)+1;
+            manifest.Add(new {type="NATIVE_SCALAR_OBSERVER_DEMAND",file=rel,Owner=owner,
+                contract="GCET_NATIVE_SCALAR_OBSERVER_DEMAND_V1",sourceProof=true,
+                activationGroups=result.Groups,observerLanes=result.Observers,writerEdges=result.Writers,
+                extraObserverRegistrations=false,callbackOrCadenceChanged=false,
+                nativeCapability="OPTIONAL_EXACT_TICKET_ABI",runtimePerformance="NOT_MEASURED"});
+            applied++;
+        }
+        return applied;
     }
 
     private static string? ResolveInsideMods(string modsRoot, string relativeFile)

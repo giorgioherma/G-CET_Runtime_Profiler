@@ -880,6 +880,18 @@ internal sealed class SemanticPatchContext
             text = $"-- {marker}\n" + text;
         }
 
+        // A later authoritative semantic source owner may add a writer
+        // to a generic scalar guard. Re-prove the complete composed source
+        // in this same write, never silently ship an unmirrored mutation.
+        if(file.Text.Contains(GenericObserverGuardSource.ScalarMarker,StringComparison.Ordinal))
+        {
+            if(!text.Contains(GenericObserverGuardSource.ScalarMarker,StringComparison.Ordinal)||
+                !GenericObserverGuardSource.TryMirrorScalarGuards(text,out var composed,out _,out var reason))
+                throw new InvalidOperationException("Existing native scalar guard composition refused: "+
+                    file.RelativeFile+"; complete mutation proof required.");
+            text=composed;
+        }
+
         _changes[file.RelativeFile] = new SemanticFileChange(
             file.RelativeFile,
             file.Encode(text));

@@ -1395,6 +1395,80 @@ return {setFar=setFar,setBusy=setBusy,clearBusy=clearBusy,edit=edit,add=add,remo
         }
     }
     Console.WriteLine("Private compound observer guard: source proof, partial completion, exact author preservation, phase and repeat PASS");
+    // Generic scalar activation: one private flag governs several actual
+    // observer lanes; an independent wake callback must remain registered.
+    var scalarGuard="""
+local allowed = false
+local function refresh(value)
+    if value then allowed = true other = 1 return end
+    allowed = false
+end
+registerForEvent("onInit", function()
+    Observe("ArbitraryClass", "Event", function()
+        if not allowed then return end
+        hit("before")
+    end)
+    ObserveAfter("ArbitraryClass", "Event", function();
+        if not allowed then return end
+        hit("after")
+    end)
+    ObserveAfter("OtherClass", "Event", function()
+        if allowed then return end
+        hit("inverse")
+    end)
+    Observe("WakeClass", "Event", function(value)
+        refresh(value)
+    end)
+end)
+return {refresh=refresh}
+""";
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarGuard,out var scalarSource,out var scalarProof,out var scalarReason)&&
+        scalarProof.Groups==1&&scalarProof.Observers==3&&scalarProof.Writers==2,
+        "generic scalar group source admission: "+scalarReason);
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarSource,out var scalarRepeat,out var scalarRepeatProof,out _)&&
+        scalarRepeat==scalarSource&&scalarRepeatProof==scalarProof,"scalar group repeat");
+    var scalarPartial=scalarSource.Replace("; __gcetScalarGuards.Sync(\"allowed\",true)","",StringComparison.Ordinal);
+    Check(scalarPartial!=scalarSource&&GenericObserverGuardSource.TryMirrorScalarGuards(scalarPartial,out var scalarRestored,out _,out _)&&
+        scalarRestored==scalarSource,"scalar partial writer completion");
+    var scalarCustom=scalarGuard.Replace("hit(\"before\")","local unrelated = 17\n        hit(\"before\")",StringComparison.Ordinal);
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarCustom,out var scalarCustomOutput,out _,out _)&&
+        scalarCustomOutput.Contains("local unrelated = 17\n        hit(\"before\")"),"compatible scalar custom body retained");
+    var scalarDos=scalarGuard.Replace("\r\n","\n").Replace("\n","\r\n");
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarDos,out var scalarDosOutput,out _,out _)&&
+        GenericObserverGuardSource.TryMirrorScalarGuards(scalarDosOutput,out var scalarDosRepeat,out _,out _)&&
+        scalarDosRepeat==scalarDosOutput,"scalar CRLF repeat");
+    foreach(var unknown in new[]{
+        scalarGuard.Replace("allowed = false\nend","allowed = readState()\nend"),
+        scalarGuard.Replace("allowed = false\nend","local allowed = false\nend"),
+        scalarGuard.Replace("allowed = false\nend","other, allowed = false, false\nend"),
+        scalarGuard.Replace("allowed = false\nend","local t = {\nallowed = false\n}\nend"),
+        scalarGuard.Replace("allowed = false\nend","allowed = false\n    and readState()\nend"),
+        scalarGuard.Replace("allowed = false\nend","allowed = true\nend"),
+        scalarGuard+"\nlocal alias = Observe",
+        scalarGuard+"\nlocal api = debug.getupvalue",
+        scalarGuard+"\nlocal GetMod = other",
+        scalarSource.Replace("group.lastTruth = truthy","group.lastTruth = not truthy")
+    })
+        Check(!GenericObserverGuardSource.TryMirrorScalarGuards(unknown,out var scalarRefused,out _,out _)&&scalarRefused==unknown,
+            "unsafe or unknown scalar group must remain unchanged");
+    var scalarExtended=scalarSource.Replace("return {refresh=refresh}","local function reset()\n    allowed = false\nend\nreturn {refresh=refresh,reset=reset}");
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarExtended,out var scalarExtendedOutput,out var scalarExtendedProof,out _)&&
+        scalarExtendedProof.Writers==3&&scalarExtendedOutput.Contains("allowed = false; __gcetScalarGuards.Sync(\"allowed\",false)\nend\nreturn"),
+        "new source-owner writer composed safely");
+    if(!privateSource)
+    {
+        var scalarDir=Path.Combine(root,"observer-schedule");
+        File.WriteAllText(Path.Combine(scalarDir,"Scalar.lua"),scalarSource);
+        foreach(var scenario in new[]{"complete","missing-native","missing-after","repeat-registration"})
+        {
+            var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+            psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteScalarGuard.lua");
+            psi.ArgumentList.Add(scalarDir);psi.ArgumentList.Add(scenario);
+            using var process=Process.Start(psi)!;process.WaitForExit();
+            Check(process.ExitCode==0,"generated scalar observer execution: "+scenario);
+        }
+    }
+    Console.WriteLine("Generic scalar activation groups: independent phases, author wake, partial completion, source drift and repeat PASS");
     // Generic leading-guard recognition: no method/class/mod/name allowlist.
     var genericGuard="""
 local enabled = false
@@ -1440,11 +1514,20 @@ end)
         var collection=Directory.GetParent(Path.GetFullPath(args[1]))!.FullName;
         var sites=new List<GenericObserverGuardSource.Site>();
         var luaFiles=0;
+        int scalarFiles=0,scalarGroups=0,scalarObservers=0,scalarWriters=0;
         foreach(var file in Directory.EnumerateFiles(collection,"*.lua",SearchOption.AllDirectories))
         {
             luaFiles++;
-            sites.AddRange(GenericObserverGuardSource.Analyze(File.ReadAllText(file)));
+            var source=File.ReadAllText(file);
+            sites.AddRange(GenericObserverGuardSource.Analyze(source));
+            if(GenericObserverGuardSource.TryMirrorScalarGuards(source,out var generated,out var proof,out _))
+            {
+                Check(GenericObserverGuardSource.TryMirrorScalarGuards(generated,out var repeat,out var repeatProof,out _)&&
+                    generated==repeat&&proof==repeatProof,"private actual scalar source repeat: "+Path.GetRelativePath(collection,file));
+                scalarFiles++;scalarGroups+=proof.Groups;scalarObservers+=proof.Observers;scalarWriters+=proof.Writers;
+            }
         }
+        Console.WriteLine($"Private scalar source proof: files={scalarFiles}, groups={scalarGroups}, lanes={scalarObservers}, writers={scalarWriters}; before composed local budget/ABI admission.");
         Console.WriteLine($"Generic observer source audit: {luaFiles} Lua files, {sites.Count} literal registration sites; source proof only, native admission not established.");
         foreach(var g in sites.GroupBy(x=>x.Reason).OrderBy(x=>x.Key))
             Console.WriteLine($"Observer source audit {g.Key}: {g.Count()}");
