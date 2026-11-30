@@ -209,6 +209,11 @@ public static class PassGeneratorService
             observerDemandTransforms += ZeroEngineObserverDemandSource.TryLegacyStage(
                 modsRoot,ref fixedRuntime,staged,effectiveRuntime.Native?.HasObserverDemand==true,
                 out observerDemandIntegrated);
+        // The canonical router installs its own independent After hook.
+        // This is not contingent on the host's Before/legacy proof.
+        observerDemandTransforms += ZeroEngineObserverDemandSource.TryStageAfter(
+            ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,out var afterDemandIntegrated);
+        observerDemandIntegrated |= afterDemandIntegrated;
         centralDemandTransforms += observerDemandTransforms;
         // The pose reader is a mechanical generic transform, not a semantic rule.
         // It still participates in framework-only generation eligibility.

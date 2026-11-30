@@ -173,6 +173,117 @@ internal static class ZeroEngineObserverDemandSource
         next=candidate;return true;
     }
 
+    // The router owns its After registration itself (lazy, exactly once).
+    // No proof of the host's Before registration is needed for this
+    // independent lane. Its original subscriber count remains authoritative.
+    private const string AfterRouterHelper = """
+-- G-CET native after router demand v1
+local __gcetAfterLane, __gcetAfterEntry
+local function __gcetAfterChanged()
+    if not afterHookInstalled then return end
+    if not __gcetAfterLane then
+        local ok, scheduler = pcall(require, "modules/G-CET/Scheduler")
+        local demand = ok and type(scheduler) == "table" and scheduler.Demand
+        if type(demand) ~= "table" or demand.ObserverPhaseAware ~= true or
+            type(demand.OwnObserver) ~= "function" then return end
+        local accepted, lane = pcall(demand.OwnObserver, "PlayerPuppet", "OnAction", function(fn)
+            __gcetAfterEntry = fn
+        end, nil, "after")
+        if not accepted or not lane then return end
+        __gcetAfterLane = lane
+    end
+    __gcetAfterLane.SetActive(afterActive > 0)
+end
+""";
+    private const string AfterEntryHook="if __gcetAfterEntry then __gcetAfterEntry() end";
+    private const string AfterChangeHook="if phase == \"after\" then __gcetAfterChanged() end";
+    internal static bool TryAfterRouter(string source,out string next)
+    {
+        next=source;
+        var candidate=source;
+        // Normalize only our known helper and exact adjacent fragments.
+        // This permits independently missing pieces, but never accepts
+        // a stray hook, duplicate owner or marker as completion evidence.
+        var helper=NL(source,AfterRouterHelper+"\n");
+        if(Count(candidate,helper)>1)return false;
+        if(Count(candidate,helper)==1)candidate=candidate.Replace(helper,"",StringComparison.Ordinal);
+        var anchors=new[]{
+            ("ActionRouter.DispatchAfter(this, action, consumer)",AfterEntryHook,false),
+            ("local exactRoute = phase == \"after\" and afterExact or exact",AfterChangeHook,false),
+            ("entry.cancelled = true",AfterChangeHook,false),
+            ("else beforeActive = beforeActive + change end",AfterChangeHook,true)
+        };
+        bool Edit(string anchor,string hook,bool after,bool remove)
+        {
+            // Match the invocation, not the function definition.
+            var matches=Regex.Matches(candidate,@"(?m)^(?<indent>[ \t]*)"+Regex.Escape(anchor)+@"[ \t]*(?=\r?$)");
+            if(matches.Count!=1)return false;
+            var m=matches[0];var indent=m.Groups["indent"].Value;
+            int pos=after?m.Index+m.Length:m.Index;
+            // Keep the existing Before hooks immediately adjacent to
+            // their original anchors, so its independent proof still works.
+            if(hook==AfterChangeHook)
+            {
+                var beforeHook="if phase == \"before\" then "+Change+"() end";
+                var existingBefore=NL(candidate,after?"\n"+indent+beforeHook:indent+beforeHook+"\n");
+                if(after&&candidate.AsSpan(pos).StartsWith(existingBefore,StringComparison.Ordinal))
+                    pos+=existingBefore.Length;
+                else if(!after&&pos>=existingBefore.Length&&candidate.AsSpan(pos-existingBefore.Length,existingBefore.Length).SequenceEqual(existingBefore.AsSpan()))
+                    pos-=existingBefore.Length;
+            }
+            // The previous Before transport may already be composed.
+            // Put After next to the same original counter mutation,
+            // independently of whether that Before hook is present.
+            var fragment=NL(candidate,after?"\n"+indent+hook:indent+hook+"\n");
+            bool exists=after?candidate.AsSpan(pos).StartsWith(fragment,StringComparison.Ordinal):
+                pos>=fragment.Length&&candidate.AsSpan(pos-fragment.Length,fragment.Length).SequenceEqual(fragment.AsSpan());
+            if(remove)
+            {
+                if(exists)candidate=candidate.Remove(after?pos:pos-fragment.Length,fragment.Length);
+            }
+            else if(!exists)candidate=candidate.Insert(pos,fragment);
+            return true;
+        }
+        foreach(var (a,h,after) in anchors)if(!Edit(a,h,after,true))return false;
+        if(Regex.IsMatch(candidate,@"\b__gcetAfter(?:Lane|Entry|Changed)\b")||
+            candidate.Contains("-- G-CET native after router demand",StringComparison.Ordinal))return false;
+        var t=Tokens(candidate);
+        if(ShapeCount(t,"local afterActive = 0")!=1||
+            ShapeCount(t,"local afterHookInstalled = false")!=1||
+            ShapeCount(t,"afterHookInstalled = true")!=1||
+            ShapeCount(t,"if phase == \"after\" and not afterHookInstalled then")!=1||
+            ShapeCount(t,"local ok, err = pcall(ObserveAfter, \"PlayerPuppet\", \"OnAction\", function(this, action, consumer) ActionRouter.DispatchAfter(this, action, consumer) end)")!=1||
+            ShapeCount(t,"function ActionRouter.DispatchAfter(this, action, consumer) if afterActive == 0 then return end")!=1||
+            ShapeCount(t,"if entry.active then if phase == \"after\" then afterActive = afterActive + 1 else beforeActive = beforeActive + 1 end end")!=1||
+            ShapeCount(t,"if entry.active then if phase == \"after\" then afterActive = afterActive - 1 else beforeActive = beforeActive - 1 end end")!=1||
+            ShapeCount(t,"local change = active and 1 or -1 if phase == \"after\" then afterActive = afterActive + change else beforeActive = beforeActive + change end")!=1||
+            ShapeCount(t,"function ActionRouter.Subscribe(config, fn, owner)")!=1||
+            ShapeCount(t,"function handle.unsubscribe() if entry.cancelled then return end")!=1||
+            ShapeCount(t,"function handle.SetActive(value) if entry.cancelled then return end local active = value == true if active == entry.active then return end entry.active = active")!=1||
+            t.Count(x=>x.Value=="afterActive")!=10||
+            t.Count(x=>x.Value=="afterHookInstalled")!=5||
+            t.Count(x=>x.Value=="ObserveAfter")!=2||
+            t.Count(x=>x.Value=="DispatchAfter")!=2)return false;
+        if(!BeforeLine(ref candidate,"function ActionRouter.Subscribe(config, fn, owner)",AfterRouterHelper))return false;
+        foreach(var (a,h,after) in anchors)if(!Edit(a,h,after,false))return false;
+        next=candidate;return true;
+    }
+
+    internal static int TryStageAfter(ref FixedZeroEngineBuild framework,bool nativeAvailable,out bool integrated)
+    {
+        integrated=false;
+        if(!nativeAvailable||
+            !framework.Files.TryGetValue(RouterPath,out var rb)||
+            !framework.Files.TryGetValue(ZeroEngineDemandSource.SchedulerPath,out var sb))return 0;
+        var router=Encoding.UTF8.GetString(rb);var scheduler=Encoding.UTF8.GetString(sb);
+        if(!TryAfterRouter(router,out var rn)||!TryScheduler(scheduler,out var sn))return 0;
+        var files=framework.Files.ToDictionary(p=>p.Key,p=>p.Value,StringComparer.OrdinalIgnoreCase);
+        files[RouterPath]=Encoding.UTF8.GetBytes(rn);
+        files[ZeroEngineDemandSource.SchedulerPath]=Encoding.UTF8.GetBytes(sn);
+        framework=framework with{Files=files};
+        integrated=true;return router==rn&&scheduler==sn?0:1;
+    }
+
     private static bool InsertScheduler(ref string source)
     {
         var matches=Regex.Matches(source,@"(?m)^[ \t]*Scheduler\.Demand = demand[ \t]*(?=\r?$)");
@@ -189,11 +300,13 @@ internal static class ZeroEngineObserverDemandSource
         {
             if(Count(candidate,NL(candidate,SchedulerHelper))!=1)
             {
+                var phaseAware=NL(candidate,PreviousPhaseSchedulerHelper);
                 var ticketed=NL(candidate,TicketSchedulerHelper);
                 var targeted=NL(candidate,TargetSchedulerHelper);
                 var previous=NL(candidate,PreviousSchedulerHelper);
                 var legacy=NL(candidate,LegacySchedulerHelper);
-                var old=Count(candidate,ticketed)==1?ticketed:
+                var old=Count(candidate,phaseAware)==1?phaseAware:
+                    Count(candidate,ticketed)==1?ticketed:
                     Count(candidate,targeted)==1?targeted:
                     Count(candidate,previous)==1?previous:
                     Count(candidate,legacy)==1?legacy:null;
@@ -204,6 +317,7 @@ internal static class ZeroEngineObserverDemandSource
         else if(candidate.Contains("OwnObserver",StringComparison.Ordinal)||
                 !InsertScheduler(ref candidate))
             return false;
+        if(Count(candidate,"demand.ObserverPhaseAware = true")!=1)return false;
         next=candidate;return true;
     }
 
@@ -877,10 +991,13 @@ function demand.OwnObserver(klass, method, setEntry, schedule)
 end
 """;
     // Current phase-aware transport; previous helper retained only for migration.
+    internal static string PreviousPhaseSchedulerHelper =>
+        SchedulerHelper.Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
     internal const string SchedulerHelper = """
 -- G-CET native observer demand v1
 local __gcetObserverLaneId = 0
 local __gcetLegacyObserverClaimed = false
+demand.ObserverPhaseAware = true
 function demand.OwnObserver(klass, method, setEntry, schedule, phase)
     phase = phase or "before"
     if phase ~= "before" and phase ~= "after" then return nil end

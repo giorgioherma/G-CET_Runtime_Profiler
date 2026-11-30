@@ -1136,6 +1136,56 @@ return Router
         using var multiProcess=Process.Start(multi)!;multiProcess.WaitForExit();
         Check(multiProcess.ExitCode==0,"generated multi-target observer mirror");
     }
+    // The actual lazy After registration has independent count ownership.
+    var afterBuild=observerBuild;
+    Check(ZeroEngineObserverDemandSource.TryStageAfter(ref afterBuild,true,out var afterIntegrated)==1&&afterIntegrated,
+        "independent canonical After router integration");
+    var afterFiles=afterBuild.Files.ToDictionary(p=>p.Key,p=>p.Value);
+    Check(ZeroEngineObserverDemandSource.TryStage(ref afterBuild,true,out integrated)==0&&integrated,
+        "After hooks preserve existing Before proof");
+    Check(ZeroEngineObserverDemandSource.TryStageAfter(ref afterBuild,true,out afterIntegrated)==0&&afterIntegrated&&
+        afterFiles.All(p=>p.Value.SequenceEqual(afterBuild.Files[p.Key])),
+        "combined Before/After rerun");
+    var priorPhaseScheduler=Encoding.UTF8.GetString(afterFiles[ZeroEngineDemandSource.SchedulerPath])
+        .Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
+    var afterScheduler=Encoding.UTF8.GetString(afterFiles[ZeroEngineDemandSource.SchedulerPath]);
+    Check(ZeroEngineObserverDemandSource.TryScheduler(priorPhaseScheduler,out var migratedPhase)&&migratedPhase==afterScheduler,
+        "previous phase helper migration");
+    var onlyAfter=ObserverFramework(foreignObserverHost,observerRouter,scheduler);
+    Check(ZeroEngineObserverDemandSource.TryStageAfter(ref onlyAfter,true,out afterIntegrated)==1&&afterIntegrated&&
+        Encoding.UTF8.GetString(onlyAfter.Files[ZeroEngineDemandSource.InitPath])==foreignObserverHost,
+        "lazy After ownership independent of foreign Before host");
+    Check(!ZeroEngineObserverDemandSource.TryAfterRouter(observerRouter.Replace(
+        "if afterActive == 0 then return end","print('author work')\n    if afterActive == 0 then return end"),out _),
+        "nonempty After guard must refuse");
+    Check(!ZeroEngineObserverDemandSource.TryAfterRouter(observerRouter+"\nlocal escaped=afterActive",out _),
+        "unproven After counter use must refuse");
+    var partialAfter=Encoding.UTF8.GetString(afterFiles[ZeroEngineObserverDemandSource.RouterPath])
+        .Replace("if __gcetAfterEntry then __gcetAfterEntry() end\n                ","",StringComparison.Ordinal);
+    Check(ZeroEngineObserverDemandSource.TryAfterRouter(partialAfter,out var restoredAfter)&&
+        restoredAfter==Encoding.UTF8.GetString(afterFiles[ZeroEngineObserverDemandSource.RouterPath]),
+        "missing entry bridge completion");
+    if(!privateSource)
+    {
+        var afterDir=Path.Combine(root,"after-router");
+        foreach(var pair in afterFiles)
+        {
+            var dest=Path.Combine(afterDir,pair.Key);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.WriteAllBytes(dest,pair.Value);
+        }
+        foreach(var scenario in new[]{"complete","missing-after","old-scheduler"})
+        {
+            if(scenario=="old-scheduler")
+                File.WriteAllText(Path.Combine(afterDir,ZeroEngineDemandSource.SchedulerPath),priorPhaseScheduler);
+            var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+            psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteAfterRouter.lua");
+            psi.ArgumentList.Add(Path.Combine(afterDir,"0-Engine"));
+            psi.ArgumentList.Add(scenario);
+            using var process=Process.Start(psi)!;process.WaitForExit();
+            Check(process.ExitCode==0,"generated After router execution: "+scenario);
+        }
+    }
     // Legacy notification path uses the same scheduler and native gate.
     var legacyHost=privateSource?host:File.ReadAllText("tests/ZeroEngineDemandContract/LegacyPlayerActionFixture.lua");
     var legacyEmitter=File.ReadAllText(privateSource?Path.Combine(args[1],"modules","EventEmitter.lua"):
