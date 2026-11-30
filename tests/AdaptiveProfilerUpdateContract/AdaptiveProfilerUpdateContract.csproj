@@ -13,5 +13,6 @@
     <Compile Include="../../src/G.CETProfiler.Core/Services/FileSystemService.cs" Link="FileSystemService.cs" />
     <Compile Include="../../src/G.CETProfiler.Core/Models/PackageManifest.cs" Link="PackageManifest.cs" />
     <Compile Include="../../src/G.CETProfiler.Core/Models/ProfilerPaths.cs" Link="ProfilerPaths.cs" />
+    <Compile Include="../../src/G.CETProfiler.Core/Services/ZeroEngineScheduleCompatibilitySource.cs" Link="ZeroEngineScheduleCompatibilitySource.cs" />
   </ItemGroup>
 </Project>

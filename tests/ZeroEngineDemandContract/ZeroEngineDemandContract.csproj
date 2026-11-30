@@ -11,5 +11,6 @@
     <Compile Include="../../src/G.CETProfiler.Core/Services/GenericObserverGuardSource.cs" Link="GenericObserverGuardSource.cs" />
     <Compile Include="../../src/G.CETProfiler.Core/Services/SharedProviderCatalog.cs" Link="SharedProviderCatalog.cs" />
     <Compile Include="../../src/G.CETProfiler.Core/Services/NativeSourceLexicalProof.cs" Link="NativeSourceLexicalProof.cs" />
+    <Compile Include="../../src/G.CETProfiler.Core/Services/ZeroEngineScheduleCompatibilitySource.cs" Link="ZeroEngineScheduleCompatibilitySource.cs" />
   </ItemGroup>
 </Project>

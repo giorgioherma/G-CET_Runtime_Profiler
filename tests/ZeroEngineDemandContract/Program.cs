@@ -1254,10 +1254,8 @@ return __gcetApi
     // Execute the real compatibility generator, then its native-stage
     // scheduler binding. The test must not manually call Scheduler.Update:
     // the first observer demand is what must activate the author's driver.
-    var ensureSchedule=typeof(FixedZeroEngineRuntime).GetMethod("EnsureNamespacedSchedule",
-        System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!;
-    var scheduleHostBytes=(byte[])ensureSchedule.Invoke(null,new object[]{Encoding.UTF8.GetBytes(
-        "local Engine = {}\nfunction Engine.Register() return {} end\nreturn Engine\n")})!;
+    var scheduleHostBytes=ZeroEngineScheduleCompatibilitySource.Ensure(Encoding.UTF8.GetBytes(
+        "local Engine = {}\nfunction Engine.Register() return {} end\nreturn Engine\n"));
     var scheduleHost=Encoding.UTF8.GetString(scheduleHostBytes);
     Check(ZeroEngineObserverDemandSource.TryScheduleBindingHost(scheduleHost,out var boundHost)&&
         boundHost!=scheduleHost,"actual generated compatibility scheduler binding");
