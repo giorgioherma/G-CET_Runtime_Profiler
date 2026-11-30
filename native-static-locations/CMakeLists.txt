@@ -35,9 +35,9 @@ add_test(NAME native_ordered_producer_read COMMAND gcet_ordered_producer_read_te
 add_executable(gcet_method_slot_test tests/MethodSlotTests.cpp)
 target_include_directories(gcet_method_slot_test PRIVATE include)
 add_test(NAME native_producer_method_slot COMMAND gcet_method_slot_test)
-add_executable(gcet_observer_source_mirror_test tests/CETObserverSourceMirrorTests.cpp)
-target_include_directories(gcet_observer_source_mirror_test PRIVATE include)
-add_test(NAME native_observer_source_mirror COMMAND gcet_observer_source_mirror_test)
+add_executable(gcet_observer_demand_test tests/CETObserverDemandTests.cpp)
+target_include_directories(gcet_observer_demand_test PRIVATE include)
+add_test(NAME native_observer_demand COMMAND gcet_observer_demand_test)
 # The native identity proof does not require the game SDK. Run it before
 # downloading/compiling the large SDK, then test the actual linked build too.
 if(WIN32)

@@ -278,8 +278,8 @@ private:
          if(!e->active){--sleeping_;ChangeSleep(*e,false);}
          *e={};return true;
      }
-     // Caller proves immutable membership until invalidation. Source CET
-     // uses the stable trampoline key, with append-only registration.
+     // Caller proves immutable membership until invalidation. The external adapter must
+     // establish a stable chain identity and append-only registration.
      // A new/unknown Before changes live count; After can be woken by
      // original execution, so its presence always prevents whole bypass.
      bool CanBypassBefore(uint64_t thread,uintptr_t chain,uint64_t before,

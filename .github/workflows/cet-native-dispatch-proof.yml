@@ -44,6 +44,39 @@ jobs:
         run: |
           set -euo pipefail
           python native-static-locations/research/inspect_cet_dispatch.py "$RUNNER_TEMP/cet_1.37.1.zip" "$RUNNER_TEMP/windows-latest-x64-release-pdb.zip" --pdbutil "$(command -v llvm-pdbutil)"
+  pinned-profiler-pdb-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Obtain current pinned profiler and matched existing symbols (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download 41358056913 --repo "${{ github.repository }}" --name gcet-native-experimental-scalar-observations --dir "$RUNNER_TEMP/profiler"
+          gh run download 41358056913 --repo "${{ github.repository }}" --name gcet-native-experimental-debug-symbols --dir "$RUNNER_TEMP/profiler-symbols"
+          cd "$RUNNER_TEMP/profiler"
+          sha256sum -c SHA256.txt
+          cd "$RUNNER_TEMP/profiler-symbols"
+          sha256sum -c SHA256.txt
+          test "$(cut -d' ' -f1 DLL_SHA256.txt)" = "$(cut -d' ' -f1 "$RUNNER_TEMP/profiler/SHA256.txt")"
+      - name: Inspect existing profiler layout and dispatch candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq llvm
+          python -m pip install 'capstone==5.0.6'
+          python native-static-locations/research/inspect_pinned_profiler_dispatch.py "$RUNNER_TEMP/profiler/cyber_engine_tweaks.PROFILER.dll" "$RUNNER_TEMP/profiler-symbols/cyber_engine_tweaks.PROFILER.pdb" --pdbutil "$(command -v llvm-pdbutil)" --output "$RUNNER_TEMP/pinned-profiler-dispatch.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pinned-profiler-dispatch-evidence
+          path: ${{ runner.temp }}/pinned-profiler-dispatch.json
+          if-no-files-found: error
   entry-lifecycle-windows:
     runs-on: windows-2022
     timeout-minutes: 10

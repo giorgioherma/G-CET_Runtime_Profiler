@@ -763,7 +763,7 @@ def personality_proof(pe, matches, pdb):
         if any(k in v.lower() for k in ("handler", "cxxthrow", "unwind"))), "functions": result}
 
 
-def lock_proof(pe, matches, layouts, branches, pdb, pdb_path, pdbutil):
+def lock_proof(pe, matches, layouts, branches, pdb, pdb_path, pdbutil, clear_site=0x107f0c):
     from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_GRP_CALL, CS_GRP_JUMP, CS_GRP_RET
     from capstone.x86_const import X86_OP_MEM, X86_OP_IMM, X86_OP_REG, X86_REG_RIP
     cs = Cs(CS_ARCH_X86, CS_MODE_64)
@@ -863,7 +863,7 @@ def lock_proof(pe, matches, layouts, branches, pdb, pdb_path, pdbutil):
               "member_offset":offset,"owner_register":owner_reg,"singleton_slot":hex(singleton) if singleton is not None else None,
               "lock_calls":[{"rva":hex(i.address),"operation":op} for i,op in lock_calls]}
         protected_sites = ([guard, int(branches[name]["execute_callsite"],16)] if guard is not None
-                           else [0x107f0c] if name=="Clear" else [])
+                           else [clear_site] if name=="Clear" and clear_site is not None else [])
         for protected in protected_sites:
             calls={i.address:op for i,op in lock_calls}
             pending=[(start,False)];seen=set();arrivals=set()
@@ -899,7 +899,7 @@ def check_pair(pe, pdb):
     require(pe.identity == pdb.identity, "PE/PDB GUID or age mismatch")
 
 
-def owner_layout_proof(pe, pdb, pdb_path, pdbutil, layouts, locks):
+def owner_layout_proof(pe, pdb, pdb_path, pdbutil, layouts, locks, verify_stock_constants=True):
     """Prove compiled embedded owner identity, not its runtime lifetime."""
     from capstone import Cs, CS_ARCH_X86, CS_MODE_64, CS_AC_WRITE
     from capstone.x86_const import X86_OP_MEM, X86_REG_RIP
@@ -1017,7 +1017,7 @@ def owner_layout_proof(pe, pdb, pdb_path, pdbutil, layouts, locks):
                 "ScriptingOffset": sum(x["offset"] for x in members[:2]),
                 "OverrideOffset": relative, "MutexOffset": lock_offset,
                 "ScriptingBackPointer": back["offset"], "StartupMarker": init_offset}
-    for key,value in expected.items():
+    for key,value in expected.items() if verify_stock_constants else ():
         found = re.findall(r"static constexpr uint32_t\s+"+key+r"\s*=\s*(0x[0-9a-fA-F]+|[0-9]+)\s*;", native_text)
         require(len(found)==1 and int(found[0],0)==value, f"native owner constant mismatch: {key}")
     return {"startup_marker_cet_offset": init_offset,
