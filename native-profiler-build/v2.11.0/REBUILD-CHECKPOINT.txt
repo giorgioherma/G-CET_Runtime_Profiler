@@ -1,3 +1,0 @@
-checkpoint=project-b-source-owned-observer-bridge-20261130
-source=27f41f7220b5c3802864043f6cdfc740ba06871c
-native=5442a62ae1c792735507f24cb3b427afb149a92d

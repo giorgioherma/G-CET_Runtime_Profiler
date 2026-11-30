@@ -575,14 +575,6 @@ public:
         RecordNativeStage(boundary - 6, methodHash, start);
     }
 
-    // Actual admitted native gates, not inferred saved allocations.
-    // Four lanes (whole pure/overridden, individual Before/After).
-    void RecordObserverGate(uint32_t lane,uint64_t methodHash) noexcept {
-        if(lane>=4||!IsCapturing())return;
-        constexpr uint64_t onAction=9658066991423262154ULL;
-        m_observerGate[lane][methodHash==onAction?0:1].fetch_add(1,std::memory_order_relaxed);
-    }
-
     // Exact per-method native stages. Bounded owner-zero LuaJIT allocator
     // windows, not retained memory, subscriber ownership or native heap.
     static constexpr uint32_t NativeStageCount = 5;
@@ -3974,22 +3966,6 @@ public:
             }
         }
 
-        // Actual gate admissions. Whole-chain bypasses and individual
-        // skips are separate populations; not a byte/CPU savings estimate.
-        {
-            std::ofstream f(outputRoot / "CET_Runtime_Profile_Native_ObserverGate.csv",
-                            std::ios::trunc);
-            if(f){
-                f << "Lane,MethodGroup,Count,Interpretation\n";
-                const char* lanes[]={"PURE_WHOLE","OVERRIDDEN_WHOLE","BEFORE_INDIVIDUAL","AFTER_INDIVIDUAL"};
-                for(unsigned lane=0;lane<4;++lane)
-                    for(unsigned group=0;group<2;++group)
-                        f << lanes[lane] << ',' << (group==0?"OnAction":"OTHER") << ','
-                          << m_observerGate[lane][group].load(std::memory_order_relaxed)
-                          << ",ACTUAL_ADMITTED_NATIVE_GATE_NOT_SAVED_BYTES\n";
-            }
-        }
-
         // Bounded exact-method native stages; overlapping broader native
         // boundaries are intentionally NOT additive.
         {
@@ -5671,10 +5647,7 @@ private:
     }
 
     PreDispatchPressure m_preDispatch[3][2]{};
-    std::atomic<uint64_t> m_observerGate[4][2]{};
     void ResetPreDispatch() noexcept {
-        for(auto& lane:m_observerGate)
-            for(auto& count:lane)count.store(0,std::memory_order_relaxed);
         for (auto& boundary : m_preDispatch)
             for (auto& row : boundary) {
                 row.Calls.store(0, std::memory_order_relaxed);

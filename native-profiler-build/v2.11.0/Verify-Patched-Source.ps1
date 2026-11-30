@@ -96,17 +96,6 @@ try {
             throw "Native class-qualified marshalling probe missing: $token"
         }
     }
-    foreach ($gate in @('gcet_source::Bypass(chain, 0)', 'gcet_source::Bypass(chain, 1)',
-                        'gcet_source::Skip(aChain, call.get(), gcet::cet_dispatch::SourceBefore)',
-                        'gcet_source::Skip(aChain, call.get(), gcet::cet_dispatch::SourceAfter)')) {
-        if (([regex]::Matches($functionOverride,[regex]::Escape($gate))).Count -ne 1) {
-            throw "Expected exact observer source gate missing or duplicated: $gate"
-        }
-    }
-    if (([regex]::Matches($functionOverride,[regex]::Escape('gcet_source::Invalidate();'))).Count -ne 2 -or
-        ([regex]::Matches($functionOverride,[regex]::Escape('gcet_source::ContextScope gcetObserverScope'))).Count -ne 2) {
-        throw 'Observer source bridge lifetime/scope anchors missing or duplicated'
-    }
     if($functionOverride.Contains('apFunction->parent->GetName()')) {
         throw 'Unsafe FunctionOverride parent RTTI dereference reintroduced'
     }

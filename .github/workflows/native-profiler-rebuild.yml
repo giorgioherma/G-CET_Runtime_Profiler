@@ -6,15 +6,10 @@ permissions:
 
 # Native CI only compiles and uploads the native DLL and checksum.
 # The Profiler/Resolver build consumes a pinned successful native artifact.
-# Deliberate CET C++ build. All routine edits reuse the pinned ASI.
-# Manual dispatch or explicit checkpoint-file change only; source/docs pushes
-# never trigger compilation. The existing source-delta/branch guard still runs.
+# Deliberate, MANUAL ONLY CET C++ build. All routine edits reuse the pinned ASI.
+# Never auto-compile CET on push (including native source changes).
 on:
   workflow_dispatch:
-  push:
-    branches: [dev/resolver-profiler-handoff]
-    paths:
-      - 'native-profiler-build/v2.11.0/REBUILD-CHECKPOINT.txt'
 
 jobs:
   rebuild:
@@ -43,8 +38,6 @@ jobs:
             'native-profiler-build/v2.11.0/Patch-CET-BuildDependencies.ps1',
             'native-profiler-build/v2.11.0/Patch-CET-HistoricalBuild.ps1',
             'native-profiler-build/v2.11.0/Patch-CET-v1.37.1.ps1',
-            'native-profiler-build/v2.11.0/GCETObserverSourceBridge.hpp',
-            'native-profiler-build/v2.11.0/CETObserverSourceABI.hpp',
             'native-profiler-build/v2.11.0/Patch-LuaJIT-GC-Source.ps1'
           )
           $changed = @(git diff --name-only $pinnedNativeSource HEAD -- $sourceInputs)
@@ -148,9 +141,6 @@ jobs:
             if (!$source.Contains($marker) -or !$binary.Contains($marker)) {
               throw "Compiled 0-Engine attribution marker missing: $marker"
             }
-          }
-          foreach ($marker in @('GCETObserverSourceBridgeV1','CET_Runtime_Profile_Native_ObserverGate.csv')) {
-            if (!$binary.Contains($marker)) { throw "Compiled observer source bridge marker missing: $marker" }
           }
           # Report signing status explicitly; a version stamp is not a security verdict.
           $signature = Get-AuthenticodeSignature -FilePath $native
