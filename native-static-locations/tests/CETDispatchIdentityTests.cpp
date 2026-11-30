@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "CETDispatchIdentity.hpp"
 #include "CETLiveObserver.hpp"
+#include "CETCompletedUnwind.hpp"
 #include <windows.h>
 #include <filesystem>
 #include <cstring>
@@ -73,7 +74,11 @@ int wmain(int argc,wchar_t** argv){
         Check(gcet::cet_dispatch::CheckLoadedOwner()==gcet::cet_dispatch::OwnerStatus::AbsentModule,"owner probe must not load CET");
         CheckOwnerContract();
         if(argc==1){std::cout<<"Absent-module probe PASS\n";return 0;}
-        Check(argc==2,"expected exact official ASI path");
+        Check(argc==2||argc==3,"expected exact official ASI or pinned profiler path");
+        using namespace gcet::cet_dispatch;
+        const auto expected=argc==3?ImageKind::PinnedProfiler104:ImageKind::Official;
+        Check(argc!=3||std::wstring(argv[2])==L"profiler","unknown expected image kind");
+        const auto* layout=ImageLayout(expected);
         std::filesystem::path path(argv[1]);
         File file{CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr)};
         Check(file.value!=INVALID_HANDLE_VALUE,"open release ASI");
@@ -92,13 +97,13 @@ int wmain(int argc,wchar_t** argv){
         std::cout<<"PE ImageBase field offset=0x"<<std::hex<<detail.imageBaseOffset
             <<" disk=0x"<<detail.diskImageBase<<" mapped=0x"<<detail.mappedImageBase
             <<" view=0x"<<reinterpret_cast<uintptr_t>(view.value)<<std::dec<<"\n";
-        Check(official==Identity::ExactImage,"official mapped CET identity rejected");
-        Check(gcet::cet_dispatch::InspectOwnerSnapshot(view.value)==gcet::cet_dispatch::OwnerStatus::NotInitialized,
+        Check(official==Identity::ExactImage&&detail.kind==expected,"mapped CET image identity rejected");
+        Check(gcet::cet_dispatch::InspectOwnerSnapshot(view.value,expected)==gcet::cet_dispatch::OwnerStatus::NotInitialized,
               "uninitialized official image falsely ready");
         Check(CheckImage(path,nullptr)==Identity::LoadedCodeMismatch,"invalid loaded image accepted");
         // Independent scratch copy of the image header and all inspected code.
         // Deliberately do not write to the release mapping or a loaded module.
-        std::vector<unsigned char> scratch(7536640);
+        std::vector<unsigned char> scratch(layout->imageSize);
         auto* image=static_cast<const unsigned char*>(view.value);
         const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
         const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS64*>(image+dos->e_lfanew);
@@ -106,6 +111,8 @@ int wmain(int argc,wchar_t** argv){
         const auto* sections=IMAGE_FIRST_SECTION(nt);
         for(unsigned i=0;i<nt->FileHeader.NumberOfSections;++i){
             const auto& s=sections[i];
+            Check(s.VirtualAddress<=scratch.size()&&s.SizeOfRawData<=scratch.size()-s.VirtualAddress,
+                  "mapped section outside image extent");
             if(s.SizeOfRawData)
                 std::memcpy(scratch.data()+s.VirtualAddress,image+s.VirtualAddress,s.SizeOfRawData);
         }
@@ -116,17 +123,35 @@ int wmain(int argc,wchar_t** argv){
         scratch[detail.imageBaseOffset]^=1;
         Check(CheckImage(path,scratch.data())==Identity::LoadedCodeMismatch,"invalid unaligned ImageBase accepted");
         scratch[detail.imageBaseOffset]^=1;
-        for(size_t guard:{size_t{0x10834f},size_t{0x108b41}}){
+        for(size_t guard:{size_t{layout->sites[0].guard},size_t{layout->sites[1].guard},size_t{layout->clear},size_t{layout->clearUnwind}}){
             scratch[guard]^=1;
             Check(CheckImage(path,scratch.data())==Identity::LoadedCodeMismatch,"changed dispatcher accepted");
             scratch[guard]^=1;
+        }
+        // Consume real mapped unwind metadata and the selected Clear bytes.
+        // No execution or loading of the game module in CI.
+        Check(std::memcmp(image+layout->clear,layout->clearStock.data(),5)==0,
+              "Clear exact locked span differs");
+        const auto* info=image+layout->clearUnwind;
+        const size_t end=4+2*((info[2]+1)&~1u);
+        uint32_t originalHandler=0;
+        if(layout->clearHandler)std::memcpy(&originalHandler,info+end,4);
+        Check(originalHandler==layout->clearHandler,"Clear original handler mismatch");
+        Check(info[0]==(layout->clearHandler?0x11:0x01),"Clear unwind flags mismatch");
+        std::vector<uint8_t> completed;
+        Check(BuildCompletedFrameUnwind(std::span<const uint8_t>(info,end+(layout->clearHandler?4:0)),
+                  layout->clearHandler?0x1234:0,completed),"actual Clear completed-frame conversion");
+        Check(completed[0]==info[0]&&completed[1]==0,"Clear original unwind flags not preserved");
+        if(layout->clearHandler){
+            uint32_t handler=0;std::memcpy(&handler,completed.data()+end,4);
+            Check(handler==0x1234,"Clear handler bridge not installed");
         }
         auto foreign=path.parent_path()/L"gcet-dispatch-test-foreign.bin";
         {std::ofstream out(foreign,std::ios::binary);out<<"not official CET";}
         auto result=CheckImage(foreign,view.value);
         std::filesystem::remove(foreign);
         Check(result==Identity::UnsupportedFile,"foreign binary accepted");
-        std::cout<<"Official CET mapped identity, both changed guards, foreign file and absent module PASS\n";
+        std::cout<<"CET mapped identity, selected Clear completed unwind, changed guards, foreign file and absent module PASS\n";
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

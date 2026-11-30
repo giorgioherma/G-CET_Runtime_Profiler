@@ -156,7 +156,7 @@ class GuardArena {
     };
     NativeData* data_=nullptr;
     std::array<RUNTIME_FUNCTION,4> functions_{};
-    std::array<cet_dispatch::PersonalityMap,2> maps_{};
+    std::array<cet_dispatch::PersonalityMap,3> maps_{};
     size_t count_=0;
     bool registered_=false, uncertain_=false;
 public:

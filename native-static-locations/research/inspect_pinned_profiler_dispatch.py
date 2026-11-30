@@ -58,8 +58,23 @@ def inspect(asi, symbols, pdbutil):
             cs = Cs(CS_ARCH_X86, CS_MODE_64)
             first = next(cs.disasm(pe.read_rva(start, 15), start))
             candidate = start + first.size
-            report["clear_candidate"] = {"rva": hex(candidate), "bytes": pe.read_rva(candidate, 16).hex(),
-                                         "patch_boundary_proven": False}
+            # Exact replay: NOP + MOV, no flag change, relative address,
+            # call or epilogue. Reject an incoming edge inside the span.
+            cs.detail = True
+            clear_start,clear_end=pe.function_extent(int(matches["Clear"][0]["rva"],16))
+            body=list(cs.disasm(pe.read_rva(clear_start,clear_end-clear_start),clear_start))
+            window=[x for x in body if candidate<=x.address<candidate+5]
+            require(candidate==0x1131a2 and pe.read_rva(candidate,5)==bytes.fromhex("90498b5e30"),
+                    "pinned profiler Clear span changed")
+            require(len(window)==2 and window[0].address==candidate and window[0].mnemonic=="nop" and
+                    window[1].mnemonic=="mov" and window[1].address+window[1].size==candidate+5,
+                    "Clear span not whole instructions")
+            require(not any(x.group(CS_GRP_JUMP) and x.operands and x.operands[0].type==X86_OP_IMM and
+                            candidate<x.operands[0].imm<candidate+5 for x in body),
+                    "incoming edge inside Clear span")
+            report["clear_candidate"] = {"rva": hex(candidate), "bytes": pe.read_rva(candidate,5).hex(),
+                                         "patch_boundary_proven": True,
+                                         "scope": "instruction boundary only; live unwind and lock lifecycle separate"}
             locks = stage("locked_paths", lambda: lock_proof(
                 pe, matches, layouts, branches, pdb, symbols, pdbutil, clear_site=candidate))
             if locks:

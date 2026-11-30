@@ -5,6 +5,7 @@ name: G-NativeRuntime RED4ext native service (isolated)
 # replace or enter the pinned Profiler DLL or normal pass ZIP automatically.
 permissions:
   contents: read
+  actions: read
 
 on:
   workflow_dispatch:
@@ -85,6 +86,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Identity preflight compile failed' }
           & 'build/identity-preflight/Release/gcet_cet_dispatch_identity_test.exe' $asi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw 'CET loaded-image identity contract failed' }
+      - name: Verify exact existing pinned profiler image with same external adapter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $profiler = Join-Path $env:RUNNER_TEMP 'pinned-profiler-identity'
+          gh run download 41358056913 --repo ${{ github.repository }} --name gcet-native-experimental-scalar-observations --dir $profiler
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned profiler download failed' }
+          $dll = Join-Path $profiler 'cyber_engine_tweaks.PROFILER.dll'
+          & 'build/identity-preflight/Release/gcet_cet_dispatch_identity_test.exe' $dll profiler
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned profiler mapped-image contract failed' }
       - name: Compile RED4ext DLL against pinned SDK
         shell: pwsh
         run: |

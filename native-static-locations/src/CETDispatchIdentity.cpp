@@ -9,15 +9,13 @@
 #include <vector>
 #include <stdexcept>
 #include <iterator>
+#include <span>
 
 namespace gcet::cet_dispatch {
 namespace {
-// Exact upstream release, not the separately compiled profiler ASI.
-// Native target identity is intentionally distinct from Lua source eligibility.
-constexpr char kSha[] = "43a7b94698979703f9dfa2b0950607c9a88f53b84bbf09a8e593c7e218d41059";
-constexpr uint32_t kImageSize = 7536640;
+// Verified image identities and attachment coordinates are defined together.
 struct Range { uint32_t begin, end; bool executable=true; };
-constexpr Range kRanges[] = {
+constexpr Range kOfficialRanges[] = {
     {0x1080b0, 0x108882}, // complete pure-script dispatch body
     {0x108890, 0x1092c8}, // complete native-stack dispatch body
     {0x1092d0, 0x1092e0}, // ExecuteChain entry
@@ -29,6 +27,13 @@ constexpr Range kRanges[] = {
     {0x6752c4, 0x6752f0, false}, // native dispatch unwind/handler data
     {0x15f590, 0x15f5a0}  // ToLua entry
 };
+constexpr Range kProfilerRanges[] = {
+    {0x113380,0x113c52},{0x113c60,0x1147d1},
+    {0x1147e0,0x1147f0},{0x116480,0x116490},
+    {0x113160,0x1131a7},{0x5b51d0,0x5b5234},{0x5b5736,0x5b573c},
+    {0x6ce230,0x6ce258,false},{0x6ce270,0x6ce2a0,false},
+    {0x6ce340,0x6ce370,false},{0x186b50,0x186b60}
+};
 struct ModuleRef {
     HMODULE value = nullptr;
     ~ModuleRef(){ if(value) FreeLibrary(value); }
@@ -37,7 +42,7 @@ struct Algorithm {
     BCRYPT_ALG_HANDLE value = nullptr;
     ~Algorithm(){ if(value) BCryptCloseAlgorithmProvider(value,0); }
 };
-bool HashMatches(std::vector<unsigned char>& bytes) {
+const DispatchImageLayout* IdentifyFile(std::vector<unsigned char>& bytes) {
     Algorithm alg;
     if(BCryptOpenAlgorithmProvider(&alg.value,BCRYPT_SHA256_ALGORITHM,nullptr,0)!=0)
         throw std::runtime_error("SHA256 provider unavailable");
@@ -46,19 +51,25 @@ bool HashMatches(std::vector<unsigned char>& bytes) {
         static_cast<ULONG>(bytes.size()),digest.data(),static_cast<ULONG>(digest.size()))!=0)
         throw std::runtime_error("SHA256 failed");
     constexpr char digits[]="0123456789abcdef";
-    for(size_t i=0;i<digest.size();++i)
-        if(kSha[i*2]!=digits[digest[i]>>4]||kSha[i*2+1]!=digits[digest[i]&15])return false;
-    return true;
+    for(auto* layout:{&OfficialImage,&PinnedProfilerImage}){
+        bool same=true;
+        for(size_t i=0;i<digest.size();++i)
+            if(layout->sha256[i*2]!=digits[digest[i]>>4]||layout->sha256[i*2+1]!=digits[digest[i]&15]){
+                same=false;break;
+            }
+        if(same)return layout;
+    }
+    return nullptr;
 }
 template<class T> bool ReadAt(const std::vector<unsigned char>& bytes,size_t offset,T& value) {
     if(offset>bytes.size()||sizeof(T)>bytes.size()-offset)return false;
     std::memcpy(&value,bytes.data()+offset,sizeof(T));return true;
 }
-bool EqualMapped(const void* mapped,uint32_t rva,const unsigned char* expected,size_t count,
+bool EqualMapped(const void* mapped,uint32_t imageSize,uint32_t rva,const unsigned char* expected,size_t count,
                  ProbeDetail* detail) {
     if(detail)detail->rva=rva;
     auto address=reinterpret_cast<uintptr_t>(mapped);
-    if(!address||rva>kImageSize||count>kImageSize-rva||address>UINTPTR_MAX-rva)return false;
+    if(!address||rva>imageSize||count>imageSize-rva||address>UINTPTR_MAX-rva)return false;
     std::vector<unsigned char> live(count);
     SIZE_T read=0;
     if(!ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(address+rva),
@@ -89,12 +100,14 @@ bool WritableOwnerRange(uintptr_t address,size_t size) noexcept {
 }
 }
 
-OwnerStatus InspectOwnerSnapshot(const void* verifiedImage) noexcept {
+OwnerStatus InspectOwnerSnapshot(const void* verifiedImage,ImageKind kind) noexcept {
+    auto* layout=ImageLayout(kind);
+    if(!layout)return OwnerStatus::UnsupportedImage;
     const auto base=reinterpret_cast<uintptr_t>(verifiedImage);
-    if(!base||base>UINTPTR_MAX-OwnerLayout::OverrideSlot-sizeof(uintptr_t))return OwnerStatus::ReadFailure;
+    if(!base||base>UINTPTR_MAX-layout->overrideSlot-sizeof(uintptr_t))return OwnerStatus::ReadFailure;
     uintptr_t root=0,overrideOwner=0;
-    if(!ReadProcessValue(base+OwnerLayout::RootSlot,root)||
-       !ReadProcessValue(base+OwnerLayout::OverrideSlot,overrideOwner))return OwnerStatus::ReadFailure;
+    if(!ReadProcessValue(base+layout->rootSlot,root)||
+       !ReadProcessValue(base+layout->overrideSlot,overrideOwner))return OwnerStatus::ReadFailure;
     if(!root||!overrideOwner)return OwnerStatus::NotInitialized;
     if((root&7)||root>UINTPTR_MAX-OwnerLayout::CETSize||
        overrideOwner!=root+OwnerLayout::OverrideOffset)return OwnerStatus::Inconsistent;
@@ -103,8 +116,8 @@ OwnerStatus InspectOwnerSnapshot(const void* verifiedImage) noexcept {
     uint8_t initialized=0,initializedAgain=0;
     if(!ReadProcessValue(overrideOwner+OwnerLayout::ScriptingBackPointer,scripting)||
        !ReadProcessValue(root+OwnerLayout::StartupMarker,initialized)||
-       !ReadProcessValue(base+OwnerLayout::RootSlot,rootAgain)||
-       !ReadProcessValue(base+OwnerLayout::OverrideSlot,overrideAgain)||
+       !ReadProcessValue(base+layout->rootSlot,rootAgain)||
+       !ReadProcessValue(base+layout->overrideSlot,overrideAgain)||
        !ReadProcessValue(root+OwnerLayout::StartupMarker,initializedAgain))return OwnerStatus::ReadFailure;
     if(root!=rootAgain||overrideOwner!=overrideAgain||initialized!=initializedAgain||
        scripting!=root+OwnerLayout::ScriptingOffset||initialized>1)return OwnerStatus::Inconsistent;
@@ -127,7 +140,8 @@ Identity CheckImage(const std::filesystem::path& file,const void* mappedImage,Pr
         if(!in.read(reinterpret_cast<char*>(bytes.data()),static_cast<std::streamsize>(bytes.size())))
             return Identity::ReadFailure;
         stage("sha256");
-        if(!HashMatches(bytes))return Identity::UnsupportedFile;
+        const auto* layout=IdentifyFile(bytes);
+        if(!layout)return Identity::UnsupportedFile;
         stage("PE header");
         IMAGE_DOS_HEADER dos{};
         IMAGE_NT_HEADERS64 nt{};
@@ -135,7 +149,7 @@ Identity CheckImage(const std::filesystem::path& file,const void* mappedImage,Pr
             !ReadAt(bytes,static_cast<size_t>(dos.e_lfanew),nt)||
             nt.Signature!=IMAGE_NT_SIGNATURE||nt.FileHeader.Machine!=IMAGE_FILE_MACHINE_AMD64||
             nt.OptionalHeader.Magic!=IMAGE_NT_OPTIONAL_HDR64_MAGIC||
-            nt.OptionalHeader.SizeOfImage!=kImageSize)
+            nt.OptionalHeader.SizeOfImage!=layout->imageSize)
             return Identity::UnsupportedFile;
         stage("mapped headers");
         auto headers=nt.OptionalHeader.SizeOfHeaders;
@@ -165,12 +179,14 @@ Identity CheckImage(const std::filesystem::path& file,const void* mappedImage,Pr
         if(!liveBase||(liveBase&0xffff)!=0)return Identity::LoadedCodeMismatch;
         std::vector<unsigned char> expectedHeader(bytes.begin(),bytes.begin()+headers);
         std::memcpy(expectedHeader.data()+baseOffset,&liveBase,sizeof(liveBase));
-        if(!EqualMapped(mappedImage,0,expectedHeader.data(),headers,detail))
+        if(!EqualMapped(mappedImage,layout->imageSize,0,expectedHeader.data(),headers,detail))
             return Identity::LoadedCodeMismatch;
         size_t sectionStart=static_cast<size_t>(dos.e_lfanew)+sizeof(DWORD)+
             sizeof(IMAGE_FILE_HEADER)+nt.FileHeader.SizeOfOptionalHeader;
         stage("mapped dispatch code");
-        for(auto range:kRanges){
+        const std::span<const Range> ranges=layout->kind==ImageKind::Official?
+            std::span<const Range>(kOfficialRanges):std::span<const Range>(kProfilerRanges);
+        for(auto range:ranges){
             bool found=false;
             for(uint16_t i=0;i<nt.FileHeader.NumberOfSections;++i){
                 IMAGE_SECTION_HEADER section{};
@@ -183,12 +199,13 @@ Identity CheckImage(const std::filesystem::path& file,const void* mappedImage,Pr
                 if(offset>section.SizeOfRawData||count>section.SizeOfRawData-offset)continue;
                 size_t raw=static_cast<size_t>(section.PointerToRawData)+offset;
                 if(raw>bytes.size()||count>bytes.size()-raw)return Identity::UnsupportedFile;
-                if(!EqualMapped(mappedImage,range.begin,bytes.data()+raw,count,detail))
+                if(!EqualMapped(mappedImage,layout->imageSize,range.begin,bytes.data()+raw,count,detail))
                     return Identity::LoadedCodeMismatch;
                 found=true;break;
             }
             if(!found)return Identity::UnsupportedFile;
         }
+        if(detail)detail->kind=layout->kind;
         stage("verified");
         return Identity::ExactImage;
     }catch(...){return Identity::ReadFailure;}
@@ -202,10 +219,11 @@ OwnerStatus CheckLoadedOwner() noexcept {
         wchar_t path[32768];
         DWORD count=GetModuleFileNameW(module.value,path,static_cast<DWORD>(std::size(path)));
         if(!count||count>=std::size(path))return OwnerStatus::ReadFailure;
-        const auto identity=CheckImage(std::filesystem::path(std::wstring(path,count)),module.value);
+        ProbeDetail detail;
+        const auto identity=CheckImage(std::filesystem::path(std::wstring(path,count)),module.value,&detail);
         if(identity!=Identity::ExactImage)
             return identity==Identity::ReadFailure?OwnerStatus::ReadFailure:OwnerStatus::UnsupportedImage;
-        return InspectOwnerSnapshot(module.value);
+        return InspectOwnerSnapshot(module.value,detail.kind);
     }catch(...){return OwnerStatus::ReadFailure;}
 }
 
