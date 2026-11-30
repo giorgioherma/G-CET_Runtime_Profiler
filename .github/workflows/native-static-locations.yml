@@ -142,7 +142,7 @@ jobs:
           if (!$binary.Contains('GCETPlayerVector4')) {
             throw 'Compiled plugin DLL does not contain GCETPlayerVector4 exported RTTI method.'
           }
-          foreach ($api in @('GCETObserverPrepare','GCETObserverBind','GCETObserverSetDemand','GCETObserverRelease','GCETObserverRetire')) {
+          foreach ($api in @('GCETObserverPrepare','GCETObserverBind','GCETObserverBindTarget','GCETObserverCancelTarget','GCETObserverSetDemand','GCETObserverRelease','GCETObserverRetire')) {
             if (!$binary.Contains($api)) { throw "Compiled observer lifecycle ABI missing $api" }
           }
           foreach ($marker in @('GCETBlackboardRegistryProbeV1','G-NativeRuntime DIAG ABI lane=','G-NativeRuntime DIAG Blackboard phase=','G-NativeRuntime DIAG cumulative summary boundary=')) {

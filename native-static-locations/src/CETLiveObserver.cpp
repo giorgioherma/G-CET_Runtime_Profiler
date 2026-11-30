@@ -105,6 +105,13 @@ SoleBeforeIdentity Chain(const void* chain)noexcept {
     return CompiledChainView::Read(reinterpret_cast<uintptr_t>(chain),bytes,
                                   [](uintptr_t at,uintptr_t& out)noexcept{return Read(at,out);});
 }
+// Keep C++ mutex RAII in a separate function from the Windows SEH
+// callback scope. MSVC /EHsc rejects destructible locals in __try.
+bool PendingTarget(Session& s,uintptr_t parent,uint64_t name)noexcept{
+    std::lock_guard requests(s.requestsLock);
+    auto* r=Find(s,parent,name);
+    return r&&!r->handle&&s.arena->Epoch().Current();
+}
 // The two callsites execute with the original shared SRW ownership.
 // The tail enters here only during discovery; no copied CET prologue.
 bool ExecuteScope(const void* chain,void* lock,void* context,void* args,void* result,
@@ -126,10 +133,8 @@ bool ExecuteScope(const void* chain,void* lock,void* context,void* args,void* re
         discoveryStatus="target RTTI or scripting identity mismatch";
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     }
-    bool pending=false;
-    {std::lock_guard requests(s->requestsLock);
-     auto* r=Find(*s,parent,name);pending=r&&!r->handle&&s->arena->Epoch().Current();}
-    if(!pending)return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
+    if(!PendingTarget(*s,parent,name))
+        return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     discoveryStatus="exact sole Before scope entered";
     const void* previous=currentChain;
     s->scopes.fetch_add(1,std::memory_order_acq_rel);
