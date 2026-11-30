@@ -653,7 +653,7 @@ end
 """;
     // Existing Lua demand is authoritative. This only transports each
     // independent lane's already-computed activation to the native gate.
-    private const string SchedulerHelper = """
+    internal const string SchedulerHelper = """
 -- G-CET native observer demand v1
 local __gcetObserverLaneId = 0
 local __gcetLegacyObserverClaimed = false

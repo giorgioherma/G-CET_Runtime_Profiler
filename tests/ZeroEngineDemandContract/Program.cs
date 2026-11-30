@@ -1013,30 +1013,39 @@ return Router
     Check(ZeroEngineObserverDemandSource.TryStage(ref observerBuild,true,out var integrated)==1&&integrated,
         "sole managed observer integration");
     var observerGenerated=observerBuild.Files.ToDictionary(p=>p.Key,p=>p.Value);
-    var newObserverScheduler=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.SchedulerPath]);
-    Check(ZeroEngineDemandSource.TryScheduler(scheduler,out var upgradedScheduler)&&
-        upgradedScheduler==newObserverScheduler,"direct canonical observer scheduler");
-    var previousStart=newObserverScheduler.IndexOf(ZeroEngineObserverDemandSource.Marker,StringComparison.Ordinal);
-    var previousEnd=newObserverScheduler.IndexOf("Scheduler.Demand = demand",previousStart,StringComparison.Ordinal);
-    Check(previousStart>=0&&previousEnd>previousStart,"observer helper boundary");
-    var priorHelper=ZeroEngineObserverDemandSource.PreviousSchedulerHelper.Replace("\r\n","\n");
-    var currentLf=newObserverScheduler.Replace("\r\n","\n");
-    previousStart=currentLf.IndexOf(ZeroEngineObserverDemandSource.Marker,StringComparison.Ordinal);
-    previousEnd=currentLf.IndexOf("Scheduler.Demand = demand",previousStart,StringComparison.Ordinal);
-    // Preserve all surrounding generator output, including indentation on
-    // the Scheduler export. Replace only the previous owned helper.
-    var endOfHelper=currentLf.LastIndexOf('\n',previousEnd-1)+1;
-    var prior=currentLf[..previousStart]+priorHelper+"\n"+currentLf[endOfHelper..];
-    Check(ZeroEngineObserverDemandSource.TryScheduler(prior,out var priorUpgraded)&&priorUpgraded==currentLf,
-        "existing v1 helper upgrades once without replacing other code");
-    var legacyHelper=priorHelper.Replace("setEntry, schedule)","setEntry)")
-        .Replace("    schedule = schedule or Scheduler.NextTick\n","")
-        .Replace("schedule({owner=","Scheduler.NextTick({owner=");
+    var emittedObserverScheduler=Encoding.UTF8.GetString(observerGenerated[ZeroEngineObserverDemandSource.SchedulerPath]);
+    string ObserverLf(string value)=>value.Replace("\r\n","\n",StringComparison.Ordinal);
+    var currentLf=ObserverLf(emittedObserverScheduler);
+    var currentHelper=ObserverLf(ZeroEngineObserverDemandSource.SchedulerHelper);
+    var priorHelper=ObserverLf(ZeroEngineObserverDemandSource.PreviousSchedulerHelper);
+    Check(currentLf.Split(currentHelper,StringSplitOptions.None).Length==2,
+        "actual composed output must contain exactly one current observer transport");
+    // Exercise the full production stage from an earlier generated
+    // controller. Compare the entire normalized output, not a second
+    // disconnected invocation of one helper on a fixture.
+    var generatedHost=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.InitPath]);
+    var generatedRouter=Encoding.UTF8.GetString(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]);
+    var prior=currentLf.Replace(currentHelper,priorHelper,StringComparison.Ordinal);
+    var priorBuild=ObserverFramework(generatedHost,generatedRouter,prior);
+    Check(ZeroEngineObserverDemandSource.TryStage(ref priorBuild,true,out var priorIntegrated)==1&&priorIntegrated&&
+        ObserverLf(Encoding.UTF8.GetString(priorBuild.Files[ZeroEngineDemandSource.SchedulerPath]))==currentLf&&
+        priorBuild.Files[ZeroEngineDemandSource.InitPath].SequenceEqual(observerGenerated[ZeroEngineDemandSource.InitPath])&&
+        priorBuild.Files[ZeroEngineObserverDemandSource.RouterPath].SequenceEqual(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]),
+        "v1 observer helper upgraded in one composed generation without unrelated edits");
+    var legacyHelper=priorHelper.Replace("setEntry, schedule)","setEntry)",StringComparison.Ordinal)
+        .Replace("    schedule = schedule or Scheduler.NextTick\n","",StringComparison.Ordinal)
+        .Replace("schedule({owner=","Scheduler.NextTick({owner=",StringComparison.Ordinal);
     var older=prior.Replace(priorHelper,legacyHelper,StringComparison.Ordinal);
-    Check(ZeroEngineObserverDemandSource.TryScheduler(older,out var olderUpgraded)&&olderUpgraded==currentLf,
-        "older observer helper upgrades to same controller");
-    Check(!ZeroEngineObserverDemandSource.TryScheduler(prior.Replace("local function mirror()",
-        "local function mirror()\n        print('author custom work')"),out _),
+    var olderBuild=ObserverFramework(generatedHost,generatedRouter,older);
+    Check(ZeroEngineObserverDemandSource.TryStage(ref olderBuild,true,out priorIntegrated)==1&&priorIntegrated&&
+        ObserverLf(Encoding.UTF8.GetString(olderBuild.Files[ZeroEngineDemandSource.SchedulerPath]))==currentLf&&
+        olderBuild.Files[ZeroEngineDemandSource.InitPath].SequenceEqual(observerGenerated[ZeroEngineDemandSource.InitPath])&&
+        olderBuild.Files[ZeroEngineObserverDemandSource.RouterPath].SequenceEqual(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]),
+        "older observer helper upgrades to the same complete composed output");
+    var customized=prior.Replace("local function mirror()","local function mirror()\n        print('author custom work')",StringComparison.Ordinal);
+    var customizedBuild=ObserverFramework(generatedHost,generatedRouter,customized);
+    Check(ZeroEngineObserverDemandSource.TryStage(ref customizedBuild,true,out priorIntegrated)==0&&!priorIntegrated&&
+        Encoding.UTF8.GetString(customizedBuild.Files[ZeroEngineDemandSource.SchedulerPath])==customized,
         "unknown helper drift must not be overwritten");
     Check(ZeroEngineObserverDemandSource.TryStage(ref observerBuild,true,out integrated)==0&&integrated&&
         observerGenerated.All(p=>p.Value.SequenceEqual(observerBuild.Files[p.Key])),
