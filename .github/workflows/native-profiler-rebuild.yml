@@ -38,6 +38,8 @@ jobs:
             'native-profiler-build/v2.11.0/Patch-CET-BuildDependencies.ps1',
             'native-profiler-build/v2.11.0/Patch-CET-HistoricalBuild.ps1',
             'native-profiler-build/v2.11.0/Patch-CET-v1.37.1.ps1',
+            'native-profiler-build/v2.11.0/GCETObserverSourceBridge.hpp',
+            'native-profiler-build/v2.11.0/CETObserverSourceABI.hpp',
             'native-profiler-build/v2.11.0/Patch-LuaJIT-GC-Source.ps1'
           )
           $changed = @(git diff --name-only $pinnedNativeSource HEAD -- $sourceInputs)
@@ -141,6 +143,9 @@ jobs:
             if (!$source.Contains($marker) -or !$binary.Contains($marker)) {
               throw "Compiled 0-Engine attribution marker missing: $marker"
             }
+          }
+          foreach ($marker in @('GCETObserverSourceBridgeV1','CET_Runtime_Profile_Native_ObserverGate.csv')) {
+            if (!$binary.Contains($marker)) { throw "Compiled observer source bridge marker missing: $marker" }
           }
           # Report signing status explicitly; a version stamp is not a security verdict.
           $signature = Get-AuthenticodeSignature -FilePath $native

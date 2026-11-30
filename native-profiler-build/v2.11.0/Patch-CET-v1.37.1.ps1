@@ -115,6 +115,12 @@ Copy-Item `
 # v2.10.0 safety invariant: FunctionOverride::Context must remain exactly
 # upstream. The v2.8 crash was caused by invasive registration-time handling.
 $foHHashBefore = (Get-FileHash -Algorithm SHA256 $foH).Hash
+# Experimental source-owned native dispatch bridge. Same versioned ABI as
+# G-Engine; copy the single contract from the owner source tree.
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "CETObserverSourceABI.hpp") `
+    -Destination (Join-Path $src "src/scripting/CETObserverSourceABI.hpp") -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot "GCETObserverSourceBridge.hpp") `
+    -Destination (Join-Path $src "src/scripting/GCETObserverSourceBridge.hpp") -Force
 
 # --------------------------------------------------------------------------
 # ScriptContext.h
@@ -761,6 +767,41 @@ Replace-LiteralOnce `
     -New "#include `"FunctionOverride.h`"`n#include `"CETRuntimeProfiler.h`"" `
     -Label "FunctionOverride profiler include"
 
+# The original dispatcher owns lock, actual callback identity and stock
+# successors. No runtime instruction offsets or changes to Context.
+Replace-LiteralOnce -Path $foC `
+    -Old '#include "CETRuntimeProfiler.h"' `
+    -New @'
+#include "CETRuntimeProfiler.h"
+#include "GCETObserverSourceBridge.hpp"
+'@ `
+    -Label "Source-owned observer bridge include"
+Replace-RegexOnce -Path $foC `
+    -Pattern '(void FunctionOverride::Clear\(\)\s*\r?\n\{\s*\r?\n    std::lock_guard lock\(s_pOverride->m_lock\);)' `
+    -Replacement @'
+$1
+    gcet_source::Invalidate();
+'@ `
+    -Label "Observer lifetime invalidated under original exclusive lock"
+Replace-RegexOnce -Path $foC `
+    -Pattern '(FunctionOverride::~FunctionOverride\(\)\s*\r?\n\{)' `
+    -Replacement @'
+$1
+    gcet_source::Invalidate();
+'@ `
+    -Label "Observer owner teardown invalidation"
+# Distinguish the two existing stock empty edges; only an actual accepted
+# whole-Before bypass can take one with a nonempty chain.
+Replace-RegexOnce -Path $foC `
+    -Pattern '(?m)^        if \(!chain\.IsEmpty\)(?=\r?$)' `
+    -Replacement '        if (!chain.IsEmpty && !gcet_source::Bypass(chain, 0))' `
+    -Label "Pure native pre-marshalling demand gate"
+Replace-RegexOnce -Path $foC `
+    -Pattern '(?m)^    if \(!chain\.IsEmpty\)(?=\r?$)' `
+    -Replacement '    if (!chain.IsEmpty && !gcet_source::Bypass(chain, 1))' `
+    -Label "Overridden native pre-marshalling demand gate"
+
+
 # Add a tiny native-only resolver in the existing anonymous namespace.
 # Environment access is guarded by lua_state() and happens only at execution.
 Replace-RegexOnce `
@@ -879,7 +920,10 @@ Replace-RegexOnce `
     -Path $foC `
     -Pattern '([ \t]*for \(const auto& call : aChain\.Before\)\s*\r?\n[ \t]*\{\s*\r?\n)([ \t]*const auto result = call->ScriptFunction\(as_args\(\*apOrigArgs\)\);)' `
     -Replacement @'
-$1            const auto result = [&]() {
+$1            if (gcet_source::Skip(aChain, call.get(), gcet::cet_dispatch::SourceBefore))
+                continue;
+            const auto result = [&]() {
+                gcet_source::ContextScope gcetObserverScope(aChain, call.get(), gcet::cet_dispatch::SourceBefore);
                 if (!CETRuntimeProfiler::Get().IsCapturing())
                     return call->ScriptFunction(as_args(*apOrigArgs));
 
@@ -897,7 +941,10 @@ Replace-RegexOnce `
     -Path $foC `
     -Pattern '([ \t]*for \(const auto& call : aChain\.After\)\s*\r?\n[ \t]*\{\s*\r?\n)([ \t]*const auto result = call->ScriptFunction\(as_args\(\*apOrigArgs\)\);)' `
     -Replacement @'
-$1            const auto result = [&]() {
+$1            if (gcet_source::Skip(aChain, call.get(), gcet::cet_dispatch::SourceAfter))
+                continue;
+            const auto result = [&]() {
+                gcet_source::ContextScope gcetObserverScope(aChain, call.get(), gcet::cet_dispatch::SourceAfter);
                 if (!CETRuntimeProfiler::Get().IsCapturing())
                     return call->ScriptFunction(as_args(*apOrigArgs));
 
@@ -1024,8 +1071,9 @@ if (([regex]::Matches($nativeMethodText, 'CETRuntimeProfiler::MethodScope ggcMet
     throw "G-GC native method scope count incorrect; refusing build."
 }
 
-# Attribution-only native marshalling measurement. No extra Lua calls,
-# no source-level callback suppression, and no profiler RAII across next().
+# Native marshalling measurement. No extra Lua calls or RAII across next().
+# Accepted native observer bypasses are counted independently; marshalling
+# snapshots below still represent real prepared argument envelopes only.
 # Snapshot owner-zero LuaJIT growth on this thread; finish BEFORE ExecuteChain.
 Replace-LiteralOnce -Path $foC `
     -Old '            const auto pContext = apStack->GetContext();' `
