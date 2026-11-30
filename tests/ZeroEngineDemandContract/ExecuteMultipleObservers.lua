@@ -93,3 +93,48 @@ tick(60);assert(count.set==before,"no native polling while idle")
 b.SetActive(true);assert(handles[hb].active,"unaffected target still wakes")
 b.Cancel();assert(not handles[hb] and count.retire==0,"independent explicit release")
 print("Generated independent observer prepare/bind/wake/sleep/cancel/fallback PASS")
+
+-- Same generated helper, newest ABI. Ticket identity belongs to the actual
+-- callback entry, not the RTTI target or the order requests were prepared.
+local tickets, delivered={},{}
+local sequence=0
+Game.GCETObserverPrepare=function()error("old prepare used with ticket API")end
+Game.GCETObserverBindTarget=function()error("old bind used with ticket API")end
+Game.GCETObserverCancelTarget=function()error("old cancel used with ticket API")end
+Game.GCETObserverPrepareLane=function(c,m)
+    sequence=sequence+1;tickets[sequence]={key=key(c,m)}
+    return sequence
+end
+Game.GCETObserverBindLane=function(ticket)
+    local e=assert(tickets[ticket],"stale or foreign ticket")
+    assert(not e.handle,"ticket already bound")
+    nextHandle=nextHandle+1;e.handle=nextHandle
+    handles[nextHandle]={key=e.key,active=true}
+    delivered[#delivered+1]=ticket
+    return nextHandle
+end
+Game.GCETObserverCancelLane=function(ticket)
+    local e=tickets[ticket]
+    if not e or e.handle then return false end
+    tickets[ticket]=nil;return true
+end
+local x,fireX,entryX=lane("Shared","Same")
+local y,fireY,entryY=lane("Shared","Same")
+local z,fireZ,entryZ=lane("Shared","Same")
+x.SetActive(false);y.SetActive(false);z.SetActive(false);tick()
+assert(sequence==3 and entryX() and entryY() and entryZ(),"same-target lanes prepared independently")
+z.Cancel();fireZ()
+assert(not tickets[3] and not entryZ(),"cancel exactly one pending same-target lane")
+fireY();fireX()
+assert(delivered[1]==2 and delivered[2]==1,"out-of-order callbacks bind own ticket")
+local hx,hy=tickets[1].handle,tickets[2].handle
+assert(hx~=hy and not handles[hx].active and not handles[hy].active,"same-target sleep")
+x.SetActive(true);assert(handles[hx].active and not handles[hy].active,"same-target isolated wake")
+x.Cancel();assert(not handles[hx] and not handles[hy].active,"same-target isolated release")
+y.SetActive(true);assert(handles[hy].active,"remaining lane still wakes")
+y.Cancel();assert(not handles[hy] and count.retire==0,"no global retire")
+Game.GCETObserverCancelLane=nil
+local partial,_,partialEntry=lane("Shared","Partial")
+partial.SetActive(false);tick()
+assert(not partialEntry() and sequence==3,"partial ticket ABI refuses safely")
+print("Generated same-target ticket prepare/bind/wake/sleep/cancel and partial ABI PASS")

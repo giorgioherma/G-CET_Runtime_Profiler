@@ -1025,6 +1025,14 @@ return Router
     // disconnected invocation of one helper on a fixture.
     var observerUpgradeHost=Encoding.UTF8.GetString(observerGenerated[ZeroEngineDemandSource.InitPath]);
     var observerUpgradeRouter=Encoding.UTF8.GetString(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]);
+    var targetedHelper=ObserverLf(ZeroEngineObserverDemandSource.TargetSchedulerHelper);
+    var targetedBuild=ObserverFramework(observerUpgradeHost,observerUpgradeRouter,
+        currentLf.Replace(currentHelper,targetedHelper,StringComparison.Ordinal));
+    Check(ZeroEngineObserverDemandSource.TryStage(ref targetedBuild,true,out var targetedIntegrated)==1&&targetedIntegrated&&
+        ObserverLf(Encoding.UTF8.GetString(targetedBuild.Files[ZeroEngineDemandSource.SchedulerPath]))==currentLf&&
+        targetedBuild.Files[ZeroEngineDemandSource.InitPath].SequenceEqual(observerGenerated[ZeroEngineDemandSource.InitPath])&&
+        targetedBuild.Files[ZeroEngineObserverDemandSource.RouterPath].SequenceEqual(observerGenerated[ZeroEngineObserverDemandSource.RouterPath]),
+        "target-scoped helper upgraded in one composed generation without unrelated edits");
     var prior=currentLf.Replace(currentHelper,priorHelper,StringComparison.Ordinal);
     var priorBuild=ObserverFramework(observerUpgradeHost,observerUpgradeRouter,prior);
     Check(ZeroEngineObserverDemandSource.TryStage(ref priorBuild,true,out var priorIntegrated)==1&&priorIntegrated&&
