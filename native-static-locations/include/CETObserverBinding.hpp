@@ -76,6 +76,21 @@ public:
         return context;
     }
 
+    // At cold binding, the stack-recovered iterator must identify exactly
+    // the running Context, including for a one-member vector. A sole-chain
+    // snapshot from an outer TLS scope is not authority for a nested call.
+    template<class ReadPointer>
+    static uintptr_t ReadInvocationContext(const BeforeChainIdentity& chain,uintptr_t iterator,
+                                           const SoleBeforeIdentity* sole,
+                                           ReadPointer&& readPointer)noexcept{
+        if(sole&&(!*sole||!chain||chain.chain!=sole->chain||
+            chain.trampoline!=sole->trampoline||chain.scripting!=sole->scripting||
+            chain.first!=sole->storage||chain.last-chain.first!=sizeof(uintptr_t)||
+            iterator!=sole->storage))return 0;
+        const auto context=ReadBeforeContext(chain,iterator,readPointer);
+        return sole&&context!=sole->context?0:context;
+    }
+
 private:
     struct Extent {
         uintptr_t first,last,end;

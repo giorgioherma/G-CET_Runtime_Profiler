@@ -92,6 +92,27 @@ static void ExactBeforeMembership(){
     Check(CompiledChainView::ReadBeforeContext(view,0x4008,read)==0x7000&&reads==1,"exact actual iterator, not first subscriber");
     for(auto invalid:{uintptr_t{0x3ff8},uintptr_t{0x4001},uintptr_t{0x4010},uintptr_t{0x5000}})
         Check(!CompiledChainView::ReadBeforeContext(view,invalid,read)&&reads==1,"foreign iterator never dereferenced");
+    // The sole authorization must agree with the actual recovered
+    // invocation identity and iterator, not only the number of members.
+    word(32,0x4008);word(56,0);word(64,0);word(72,0);
+    auto sole=CompiledChainView::Read(0x1000,bytes,read);
+    auto soleView=CompiledChainView::ReadBefore(0x1000,bytes);
+    Check(sole&&soleView,"sole fixture");
+    Check(CompiledChainView::ReadInvocationContext(soleView,0x4000,&sole,read)==sole.context,
+          "exact sole protected invocation admitted");
+    auto foreign=soleView;foreign.chain+=8;
+    const auto readsBefore=reads;
+    Check(!CompiledChainView::ReadInvocationContext(foreign,0x4000,&sole,read)&&
+          !CompiledChainView::ReadInvocationContext(soleView,0x5000,&sole,read)&&
+          reads==readsBefore,"foreign chain/iterator refused before dereference");
+    auto changed=sole;changed.context+=8;
+    Check(!CompiledChainView::ReadInvocationContext(soleView,0x4000,&changed,read),
+          "changed sole Context refused");
+    auto grown=soleView;grown.last+=8;
+    Check(!CompiledChainView::ReadInvocationContext(grown,0x4000,&sole,read),
+          "sole membership drift refused");
+    Check(CompiledChainView::ReadInvocationContext(grown,0x4008,nullptr,read)==0x7000,
+          "same exact invocation proof retained for mixed");
     bytes[CompiledChainView::GC]=std::byte{1};
     Check(!CompiledChainView::ReadBefore(0x1000,bytes),"GC obligation refused");
     bytes[CompiledChainView::GC]=std::byte{0};

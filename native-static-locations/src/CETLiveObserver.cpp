@@ -109,10 +109,11 @@ BeforeChainIdentity ObserverChain(const void* chain,ObserverPhase phase=Observer
     if(!Read(reinterpret_cast<uintptr_t>(chain),bytes))return {};
     return CompiledChainView::ReadPhase(reinterpret_cast<uintptr_t>(chain),bytes,phase);
 }
-// Cold exact mixed-context discovery. Unknown/JIT frames or a foreign
+// Cold exact context discovery for BOTH sole and mixed membership. Unknown/JIT frames or a foreign
 // invocation refuse; never guess a Context from target or vector count.
-uintptr_t ResolveMixedObserver(Session& s,const void* chain,uintptr_t expectedParent,uint64_t expectedName,
-                             uintptr_t& parent,uint64_t& name,ObserverPhase phase)noexcept{
+uintptr_t ResolveInvocationObserver(Session& s,const void* chain,uintptr_t expectedParent,uint64_t expectedName,
+                             uintptr_t& parent,uint64_t& name,ObserverPhase phase,
+                             const SoleBeforeIdentity* sole=nullptr)noexcept{
     const bool after=phase==ObserverPhase::After;
     const auto view=ObserverChain(chain,phase);
     if(!Target(s,view,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
@@ -125,7 +126,7 @@ uintptr_t ResolveMixedObserver(Session& s,const void* chain,uintptr_t expectedPa
         std::snprintf(observerStatus,sizeof(observerStatus),"mixed-%s-frame-refused code=%u",
                       after?"after":"before",static_cast<unsigned>(found.status));return 0;
     }
-    const auto context=CompiledChainView::ReadBeforeContext(view,found.iterator,
+    const auto context=CompiledChainView::ReadInvocationContext(view,found.iterator,sole,
         [](uintptr_t address,uintptr_t& value)noexcept{return Read(address,value);});
     if(!context)Status(after?"mixed-after-iterator-refused":"mixed-before-iterator-refused");
     return context;
@@ -488,14 +489,13 @@ static int32_t BindObserverImpl(uintptr_t expectedParent,uint64_t expectedName,i
     const auto phase=ticketRequest&&ticketRequest->after?ObserverPhase::After:ObserverPhase::Before;
     const auto id=phase==ObserverPhase::Before?Chain(currentChain):SoleBeforeIdentity{};
     uintptr_t parent=0,context=0;uint64_t name=0;
-    if(id){
-        if(!Target(*s,id,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
-            Status("bind-current-chain-identity-refused");return 0;
-        }
-    }else{
-        context=ResolveMixedObserver(*s,currentChain,expectedParent,expectedName,parent,name,phase);
-        if(!context)return 0;
-    }
+    // Sole membership is a fast-path dispatch authorization, not proof
+    // that the requesting Lua callback is the actual running sole member.
+    // Recover the innermost protected invocation even for legacy Bind.
+    // A nested native call can retain an outer TLS scope: chain size alone
+    // cannot authorize binding its Context to the nested Lua caller.
+    context=ResolveInvocationObserver(*s,currentChain,expectedParent,expectedName,parent,name,phase,id?&id:nullptr);
+    if(!context)return 0;
     if(!expectedParent&&!ticket){
         size_t pending=0;for(const auto& r:s->requests)if(r.Pending()&&!r.ticket)++pending;
         if(pending!=1){Status("legacy-bind-ambiguous");return 0;}
@@ -506,7 +506,7 @@ static int32_t BindObserverImpl(uintptr_t expectedParent,uint64_t expectedName,i
         Status("bind-target-not-pending");return 0;
     }
     const auto chainAddress=reinterpret_cast<uintptr_t>(currentChain);
-    const auto contextAddress=id?id.context:context;
+    const auto contextAddress=context;
     if(auto* claimed=s->requests.Claimed(chainAddress,contextAddress)){
         if(claimed->handle)ReleaseBinding(*s,static_cast<uint64_t>(claimed->handle));
         s->requests.Poison(*claimed);
