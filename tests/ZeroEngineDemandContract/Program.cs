@@ -105,6 +105,21 @@ return SpatialHash
         upgradedDemandScheduler==fastScheduler,"older every-frame demand controller upgrade");
     Check(ZeroEngineDemandSource.TryScheduler(upgradedDemandScheduler,out var repeatDemandScheduler) &&
         repeatDemandScheduler==upgradedDemandScheduler,"every-frame demand controller repeat");
+    var priorFrameController=ZeroEngineDemandSource.PreviousFrameController.Replace("\r\n","\n");
+    var currentFrameController=ZeroEngineDemandSource.Controller.Replace("\r\n","\n");
+    Check(fastScheduler.Contains(currentFrameController,StringComparison.Ordinal),"actual new controller");
+    var previousFrameScheduler=fastScheduler.Replace(currentFrameController,priorFrameController,StringComparison.Ordinal);
+    foreach(var previous in new[]{previousFrameScheduler,
+        previousFrameScheduler.Replace(ZeroEngineDemandSource.EveryFrameFastPath+"\n","",StringComparison.Ordinal)})
+        Check(ZeroEngineDemandSource.TryScheduler(previous,out var migratedFramePlan)&&migratedFramePlan==fastScheduler,
+            "historical frame controller migration");
+    // Additional observer/helper fragments must survive in-place migration.
+    var previousExtended=previousFrameScheduler.Replace("    Scheduler.Demand = demand",
+        "    function demand.ExistingExtension() return 7 end\n    Scheduler.Demand = demand",StringComparison.Ordinal);
+    Check(ZeroEngineDemandSource.TryScheduler(previousExtended,out var extendedFramePlan)&&
+        extendedFramePlan==fastScheduler.Replace("    Scheduler.Demand = demand",
+            "    function demand.ExistingExtension() return 7 end\n    Scheduler.Demand = demand",StringComparison.Ordinal),
+        "existing demand extensions retained");
     var customDemandScheduler=oldDemandScheduler.Replace("local due, earliest = false, math.huge",
         "local due, earliest = false, math.huge -- author custom");
     Check(ZeroEngineDemandSource.TryScheduler(customDemandScheduler,out var retainedDemandScheduler) &&

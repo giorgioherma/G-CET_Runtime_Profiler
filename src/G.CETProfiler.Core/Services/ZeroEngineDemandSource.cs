@@ -27,19 +27,22 @@ internal static class ZeroEngineDemandSource
             if (Count(source, "function demand.IsDue(") == 1 &&
                 Count(source, "function demand.TrackFrame(") == 1)
             {
-                // C# multiline literals inherit the checkout's line endings.
-                // Normalize before finding boundaries (Windows CRLF included).
-                var canonical = NormalizeLf(Controller);
-                var start = canonical.IndexOf("    function demand.IsDue(", StringComparison.Ordinal);
-                var trackStart = canonical.IndexOf("    function demand.TrackFrame(", StringComparison.Ordinal);
-                if (start < 0 || trackStart < 0 || trackStart >= start) return true;
-                var end = canonical.IndexOf("\n\n    Scheduler.Demand = demand", start, StringComparison.Ordinal);
-                if (end <= start) return true;
-                var current = canonical[start..end];
-                var previous = current.Replace("\n"+EveryFrameFastPath, "", StringComparison.Ordinal);
-                var track = canonical[trackStart..start].TrimEnd();
-                if (Count(NormalizeLf(source), track) == 1)
-                    ReplaceUniqueLines(ref next, previous, current);
+                // Replace only the complete known frame-controller fragment.
+                // Observer/sample extensions are outside this owned span.
+                static string FrameBlock(string template)
+                {
+                    var text = NormalizeLf(template);
+                    var start = text.IndexOf("    -- ", StringComparison.Ordinal);
+                    var end = text.IndexOf("\n\n    Scheduler.Demand = demand", start, StringComparison.Ordinal);
+                    return text[start..end];
+                }
+                var current = FrameBlock(Controller);
+                var previous = FrameBlock(PreviousFrameController);
+                var variants = new[]{current.Replace("\n"+EveryFrameFastPath, "", StringComparison.Ordinal),
+                    previous, previous.Replace("\n"+EveryFrameFastPath, "", StringComparison.Ordinal)};
+                if(Count(NormalizeLf(source),current)!=1)
+                    foreach(var variant in variants)
+                        if(ReplaceUniqueLines(ref next,variant,current))break;
             }
             return true;
         }
@@ -2916,7 +2919,7 @@ end
     private static bool AfterLine(ref string source, string anchor, string after) =>
         ReplaceLine(ref source, anchor, anchor + "\n" + after);
 
-    internal const string Controller = """
+    internal const string PreviousFrameController = """
 -- G-CET scheduler demand v1
 do
     local demand, lanes = {}, {}
@@ -2975,6 +2978,127 @@ do
             if deadline < earliest then earliest = deadline end
         end
         lane.nextDue, lane.lastFrame, lane.lastDue = earliest, frame, due
+        return due
+    end
+
+    Scheduler.Demand = demand
+end
+""";
+
+    internal const string Controller = """
+-- G-CET scheduler demand v1
+do
+    local demand, lanes = {}, {}
+
+    -- Store active cadence classes, not callbacks. Only mutation changes
+    -- the plan. An exact deadline subsumed by a faster congruent class
+    -- requires no independent producer request; callback offsets stay put.
+    local function compileFramePlan(lane)
+        local sorted, plan = {}, {}
+        for interval, phases in pairs(lane.periods) do
+            for phase in pairs(phases) do
+                sorted[#sorted+1] = {interval=interval, phase=phase}
+            end
+        end
+        table.sort(sorted,function(a,b)
+            return a.interval < b.interval or
+                (a.interval == b.interval and a.phase < b.phase)
+        end)
+        for _, candidate in ipairs(sorted) do
+            local covered = false
+            for _, faster in ipairs(plan) do
+                if candidate.interval % faster.interval == 0 and
+                    candidate.phase % faster.interval == faster.phase then
+                    covered = true
+                    break
+                end
+            end
+            if not covered then plan[#plan+1] = candidate end
+        end
+        lane.plan = plan
+        return plan
+    end
+
+    function demand.TrackFrame(service, interval, phase)
+        if phase == nil then phase = 0 end
+        -- Unknown or unrepresentable cadence retains stock eligibility.
+        -- Original consumers still decide whether and when to deliver.
+        local valid = type(interval) == "number" and interval >= 1
+            and interval <= 9007199254740991 and interval == math.floor(interval)
+            and type(phase) == "number" and math.abs(phase) <= 9007199254740991
+            and phase == math.floor(phase)
+        if valid then phase = phase % interval end
+        local active, cancelled = false, false
+        local function setActive(value)
+            if cancelled then return end
+            value = value == true
+            if active == value then return end
+            active = value
+            local lane = lanes[service]
+            if not lane then
+                lane = { periods = {}, fallback = 0 }
+                lanes[service] = lane
+            end
+            local changed = false
+            if valid then
+                local phases = lane.periods[interval]
+                if value then
+                    if not phases then phases = {}; lane.periods[interval] = phases end
+                    changed = phases[phase] == nil
+                    phases[phase] = (phases[phase] or 0) + 1
+                else
+                    local n = phases[phase] - 1
+                    changed = n == 0
+                    phases[phase] = n > 0 and n or nil
+                    if next(phases) == nil then lane.periods[interval] = nil end
+                end
+            else
+                lane.fallback = lane.fallback + (value and 1 or -1)
+            end
+            if changed then
+                lane.plan, lane.nextDue, lane.lastFrame = nil, nil, nil
+            end
+            if lane.fallback == 0 and next(lane.periods) == nil then
+                lanes[service] = nil
+            end
+        end
+        setActive(true)
+        return {
+            SetActive = setActive,
+            Cancel = function()
+                if cancelled then return end
+                setActive(false)
+                cancelled = true
+            end
+        }
+    end
+
+    function demand.IsDue(service, frame)
+        local lane = lanes[service]
+        if not lane then return false end
+        if lane.fallback > 0 then return true end
+        if lane.periods[1] and frame % 1 == 0 then return true end
+        if frame % 1 ~= 0 then return false end
+        -- Unknown/unrepresentable frame arithmetic must not suppress work.
+        if math.abs(frame) > 9007199254740991 then return true end
+        if lane.lastFrame == frame then return lane.lastDue end
+        if lane.nextDue and frame < lane.nextDue and
+            (not lane.lastFrame or frame >= lane.lastFrame) then
+            return false
+        end
+        local plan = lane.plan or compileFramePlan(lane)
+        local due, earliest = false, math.huge
+        for i=1,#plan do
+            local entry = plan[i]
+            local interval = entry.interval
+            local remainder = ((frame % interval) - entry.phase) % interval
+            if remainder == 0 then due = true end
+            local deadline = frame + interval - remainder
+            -- Avoid caching a rounded deadline beyond exact integer range.
+            if deadline < earliest then earliest = deadline end
+        end
+        lane.nextDue = earliest <= 9007199254740991 and earliest or nil
+        lane.lastFrame, lane.lastDue = frame, due
         return due
     end
 

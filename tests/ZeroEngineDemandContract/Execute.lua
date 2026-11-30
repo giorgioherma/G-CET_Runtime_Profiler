@@ -77,3 +77,88 @@ for i=1,6 do
 end
 assert(calls==3,"existing scheduler frame jobs changed")
 print("Generated scheduler demand: zero, 5/7 union, removal, reactivation, query-only and original scheduler timing PASS")
+
+-- The actual generated controller retains all consumer phases, eliminates
+-- congruent dominated deadlines and adapts on active membership changes.
+local active={}
+local function register(interval,phase)
+    local record={interval=interval,phase=phase,active=true}
+    record.handle=D.TrackFrame("phase-union",interval,phase)
+    active[#active+1]=record
+    return record
+end
+local function set(record,value)
+    record.handle.SetActive(value);record.active=value
+end
+local function remove(record)
+    record.handle.Cancel();record.active=false
+end
+local a=register(4,1)
+local b=register(8,5) -- contained by 4/1
+local c=register(6,2) -- nonaligned
+local d=register(4,2) -- same period, different phase
+local e=register(12,-3) -- normalized phase 9, contained by 4/1
+local duplicate=register(4,1)
+local other=D.TrackFrame("separate-service",3,0)
+local lanes
+for i=1,20 do
+    local key,value=debug.getupvalue(D.IsDue,i)
+    if key=="lanes" then lanes=value;break end
+end
+assert(lanes,"existing controller registry")
+local reads, independent=0,0
+local function frameAt(f)
+    local due=false
+    for _,r in ipairs(active) do
+        if r.active and f%r.interval==r.phase%r.interval then
+            due=true;independent=independent+1
+        end
+    end
+    local actual=D.IsDue("phase-union",f)
+    assert(actual==due,"phase union mismatch at "..f)
+    assert(D.IsDue("phase-union",f)==due,"same frame repeat")
+    assert(D.IsDue("separate-service",f)==(f%3==0),"independent producer")
+    if actual then reads=reads+1 end
+end
+for f=0,23 do frameAt(f) end
+assert(#lanes["phase-union"].plan==3,"only non-dominated classes in plan")
+local plan=lanes["phase-union"].plan
+set(a,false);frameAt(24)
+assert(lanes["phase-union"].plan==plan,"duplicate active class does not invalidate plan")
+remove(duplicate);frameAt(25)
+assert(#lanes["phase-union"].plan==4,"formerly covered classes restored")
+for f=26,53 do frameAt(f) end
+set(a,true);frameAt(54)
+assert(#lanes["phase-union"].plan==3,"reactivation restores minimal plan")
+for f=55,83 do frameAt(f) end
+local unknown=D.TrackFrame("phase-union",0)
+assert(D.IsDue("phase-union",84),"unknown cadence keeps stock eligibility")
+unknown.Cancel()
+for f=84,110 do frameAt(f) end
+frameAt(21) -- backwards clock: no stale future deadline
+for _,r in ipairs(active) do remove(r);r.handle.SetActive(true) end
+assert(lanes["phase-union"]==nil and not D.IsDue("phase-union",111),"last removal and no cancelled resurrection")
+other.Cancel()
+assert(reads<independent,"shared producer deadline count")
+print("Canonical phase union: "..independent.." independent deadlines -> "..reads.." producer deadlines; no consumer shift PASS")
+
+-- Real emitted Proximity registration and original delivery remain in
+-- their existing modulo phases, including dominated intervals.
+local beforePass=counts["proximity-pass"]
+local start=frame
+local pa=P.RegisterZone({throttle=4,callback=hit("four")})
+local pb=P.RegisterZone({throttle=8,callback=hit("eight")})
+local pc=P.RegisterZone({throttle=6,callback=hit("six")})
+advance(24)
+local expected=0
+for f=start+1,start+24 do if f%4==0 or f%6==0 then expected=expected+1 end end
+assert(counts["proximity-pass"]-beforePass==expected,"actual producer union")
+for _,key in ipairs({"four","eight","six"}) do
+    local interval=({four=4,eight=8,six=6})[key]
+    local due={}
+    for f=start+1,start+24 do if f%interval==0 then due[#due+1]=f end end
+    assert(table.concat(hits[key],",")==table.concat(due,","),"original consumer delivery "..key)
+end
+pa.unregister();pb.unregister();pc.unregister()
+assert(not D.IsDue("Proximity",frame+1),"actual last unregister")
+print("Real generated proximity: dominated cadence union and unchanged delivery PASS")
