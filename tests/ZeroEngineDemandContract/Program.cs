@@ -1559,6 +1559,73 @@ return {refresh=refresh}
         "generic scalar group source admission: "+scalarReason);
     Check(GenericObserverGuardSource.TryMirrorScalarGuards(scalarSource,out var scalarRepeat,out var scalarRepeatProof,out _)&&
         scalarRepeat==scalarSource&&scalarRepeatProof==scalarProof,"scalar group repeat");
+    // A library's loader can expose Observe without registerForEvent.
+    // Reproduce the actual NC Delights failure class without third-party
+    // code: the author exports init rather than registering lifecycle events.
+    string AsLibrary(string source)=>source
+        .Replace("registerForEvent(\"onInit\", function()","local function initModule()",StringComparison.Ordinal)
+        .Replace("end)\nreturn {refresh=refresh}","end\nreturn {refresh=refresh,init=initModule}",StringComparison.Ordinal);
+    var moduleGuard=AsLibrary(scalarGuard);
+    var brokenModuleGuard=AsLibrary(scalarSource);
+    Check(!GenericObserverGuardSource.TryMirrorScalarGuards(moduleGuard,out var moduleStock,out _,out var moduleReason)&&
+        moduleStock==moduleGuard&&moduleReason=="NO_AUTHOR_CHUNK_LIFECYCLE",
+        "library must not acquire an injected event registrar");
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(brokenModuleGuard,out var moduleRestored,out var moduleProof,out var moduleRepairReason)&&
+        moduleRestored==moduleGuard&&moduleProof.Observers==0&&moduleRepairReason=="OWNED_SCALAR_BRIDGE_REMOVED_NO_CHUNK_LIFECYCLE",
+        "legacy invalid library bridge must restore exact author source");
+    var brokenModulePartial=brokenModuleGuard.Replace("; __gcetScalarGuards.Sync(\"allowed\",true)","",StringComparison.Ordinal);
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(brokenModulePartial,out var modulePartialRestored,out _,out _)&&
+        modulePartialRestored==moduleGuard,"partial library bridge restored");
+    Check(!GenericObserverGuardSource.TryMirrorScalarGuards(moduleRestored,out var moduleRepeat,out _,out _)&&
+        moduleRepeat==moduleRestored,"library repair repeat must be zero");
+    var customModule=brokenModuleGuard.Replace("hit(\"before\")","local unrelated = 17\n        hit(\"before\")");
+    Check(GenericObserverGuardSource.TryMirrorScalarGuards(customModule,out var moduleCustomRestored,out _,out _)&&
+        moduleCustomRestored==moduleGuard.Replace("hit(\"before\")","local unrelated = 17\n        hit(\"before\")"),
+        "library restoration must preserve unrelated author code");
+    var foreignModule=brokenModuleGuard.Replace("group.lastTruth = truthy","group.lastTruth = not truthy");
+    Check(!GenericObserverGuardSource.TryMirrorScalarGuards(foreignModule,out var moduleForeignRefused,out _,out _)&&
+        moduleForeignRefused==foreignModule,"foreign helper drift must not be deleted");
+    foreach(var fakeLifecycle in new[]{
+        "-- registerForEvent(\"onInit\", function() end)\n",
+        "local text = 'registerForEvent(\"onInit\", function() end)'\n",
+        "local function later()\n    registerForEvent(\"onInit\", function() end)\nend\n"
+    })
+        Check(!GenericObserverGuardSource.TryMirrorScalarGuards(fakeLifecycle+moduleGuard,out var moduleFalseProof,out _,out _)&&
+            moduleFalseProof==fakeLifecycle+moduleGuard,"fake or nested registrar is not chunk lifecycle proof");
+    var directModuleGuard=compoundGuard
+        .Replace("registerForEvent(\"onInit\", function()","local function initModule()",StringComparison.Ordinal)
+        .Replace("end)\nreturn {setFar","end\nreturn {setFar",StringComparison.Ordinal);
+    Check(!GenericObserverGuardSource.TryMirrorPrivateGuard(directModuleGuard,"sleeping",out var directModuleRefused,out var directModuleReason)&&
+        directModuleRefused==directModuleGuard&&directModuleReason=="NO_AUTHOR_CHUNK_LIFECYCLE",
+        "direct bridge also requires author chunk lifecycle");
+    // Run the same production staging method used by ANALYZE and GENERATE,
+    // with an installed library that already contains the invalid bridge.
+    var moduleRoot=Path.Combine(root,"library-lifecycle");
+    var moduleOwner=Path.Combine(moduleRoot,"Example");
+    Directory.CreateDirectory(moduleOwner);
+    File.WriteAllText(Path.Combine(moduleOwner,"init.lua"),"return require('library')\n");
+    File.WriteAllText(Path.Combine(moduleOwner,"library.lua"),brokenModuleGuard);
+    var moduleStaged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+    var moduleCounts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+    var moduleManifest=new List<object>();
+    var moduleSkipped=new List<object>();
+    Check(PassGeneratorService.TryStageScalarObserverDemand(moduleRoot,moduleStaged,moduleCounts,moduleManifest,moduleSkipped)==1&&
+        moduleStaged.Count==1&&moduleStaged.TryGetValue("Example/library.lua",out var moduleBytes)&&
+        Encoding.UTF8.GetString(moduleBytes)==moduleGuard&&moduleSkipped.Count==0,
+        "production stage must publish only the restored library");
+    Check(PassGeneratorService.TryStageScalarObserverDemand(moduleRoot,moduleStaged,moduleCounts,new List<object>(),new List<object>())==0,
+        "production stage library repair repeat");
+    if(!privateSource)
+    {
+        var libraryDir=Path.Combine(root,"observer-schedule");
+        File.WriteAllText(Path.Combine(libraryDir,"Scalar.lua"),moduleRestored);
+        var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+        psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteScalarGuard.lua");
+        psi.ArgumentList.Add(libraryDir);psi.ArgumentList.Add("library-no-registrar");
+        using var process=Process.Start(psi)!;process.WaitForExit();
+        Check(process.ExitCode==0,"restored library must load and deliver author callbacks with no event registrar");
+    }
+    Console.WriteLine("Library lifecycle ownership, exact invalid bridge restoration, generation repeat and registrar-free Lua execution PASS");
     var scalarPartial=scalarSource.Replace("; __gcetScalarGuards.Sync(\"allowed\",true)","",StringComparison.Ordinal);
     Check(scalarPartial!=scalarSource&&GenericObserverGuardSource.TryMirrorScalarGuards(scalarPartial,out var scalarRestored,out _,out _)&&
         scalarRestored==scalarSource,"scalar partial writer completion");

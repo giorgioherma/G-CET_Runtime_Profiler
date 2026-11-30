@@ -51,6 +51,19 @@ if scenario=="missing-native" then Game.GCETObserverPrepareLane=nil end
 if scenario=="missing-after" then Game.GCETObserverPrepareAfterLane=nil end
 local host=assert(dofile(root.."/init.lua"))
 function GetMod(name)assert(name=="0-Engine");return host end
+if scenario=="library-no-registrar" then
+    registerForEvent=nil
+    local library=assert(dofile(root.."/Scalar.lua"))
+    library.init()
+    assert(#observers==4,"original registrations survive library loading")
+    observers[1].fn();observers[2].fn();observers[3].fn()
+    assert(hits.before==0 and hits.after==0 and hits.inverse==1)
+    observers[4].fn(true)
+    observers[1].fn();observers[2].fn();observers[3].fn()
+    assert(hits.before==1 and hits.after==1 and hits.inverse==1)
+    assert(prepares==0 and binds==0 and next(handles)==nil,"unowned library must not acquire native lanes")
+    print("Library load without registerForEvent and author observer delivery PASS");return
+end
 assert(dofile(root.."/Scalar.lua"))
 for _,fn in ipairs(init)do fn()end
 assert(#observers==4,"exact original registrations")

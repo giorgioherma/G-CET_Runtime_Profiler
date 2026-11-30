@@ -2405,6 +2405,7 @@ public static class PassGeneratorService
             counts[rel]=counts.GetValueOrDefault(rel)+1;
             manifest.Add(new {type="NATIVE_SCALAR_OBSERVER_DEMAND",file=rel,Owner=owner,
                 contract="GCET_NATIVE_SCALAR_OBSERVER_DEMAND_V1",sourceProof=true,
+                sourceState=result.Observers==0?"RESTORED_AUTHOR_LIFECYCLE":"MIRRORED_DEMAND",reason,
                 activationGroups=result.Groups,observerLanes=result.Observers,writerEdges=result.Writers,
                 extraObserverRegistrations=false,callbackOrCadenceChanged=false,
                 nativeCapability="OPTIONAL_EXACT_TICKET_ABI",runtimePerformance="NOT_MEASURED"});

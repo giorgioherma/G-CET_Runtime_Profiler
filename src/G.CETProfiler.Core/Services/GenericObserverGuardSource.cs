@@ -63,6 +63,23 @@ internal static class GenericObserverGuardSource
         int start=s.LastIndexOf('\n',Math.Max(0,token.Index-1))+1;
         return string.IsNullOrWhiteSpace(s[start..token.Index].TrimStart('\uFEFF'));
     }
+    // CET entrypoints own the event registrar; required modules can have
+    // an environment where it is nil. A literal author-owned chunk-level
+    // registration is the minimum proof for adding a shutdown handler.
+    // A reference in a nested function, string or comment is not proof.
+    private static bool HasChunkLifecycle(string source,Match[] t,int[] depth)
+    {
+        for(int i=0;i+4<t.Length;i++)
+        {
+            if(depth[i]!=0||!At(t,i,"registerForEvent","(")||!DirectString(t[i+2])||
+                !At(t,i+3,",")||!StartsLine(source,t[i])||
+                i>0&&(Continuation.Contains(t[i-1].Value)||
+                    t[i-1].Value is "local" or "function" or "return" or "not" or "#"))continue;
+            if(t[i+2].Value[1..^1] is "onInit" or "onShutdown" or "onUpdate" or "onDraw" or
+                "onOverlayOpen" or "onOverlayClose")return true;
+        }
+        return false;
+    }
     private static bool EndsStatement(string source,Match[] t,int last)
     {
         if(last+1==t.Length)return true;
@@ -276,6 +293,8 @@ registerForEvent("onShutdown", __gcetDirectGuard.Cancel)
 
         var t=Lex.Matches(candidate).Cast<Match>().Where(m=>!m.Groups["comment"].Success).ToArray();
         if(!Depths(t,out var depth))return false;
+        if(!HasChunkLifecycle(candidate,t,depth))
+        {reason="NO_AUTHOR_CHUNK_LIFECYCLE";return false;}
         // The admitted table is a literal, does not escape, and only the
         // standard ipairs/insert/remove paths may consume it. Reflection,
         // dynamic environments, metatable mutation and registrar aliases
@@ -599,6 +618,20 @@ end
         {reason="UNKNOWN_SCALAR_BRIDGE_FRAGMENT";return false;}
         var t=Lex.Matches(candidate).Cast<Match>().Where(m=>!m.Groups["comment"].Success).ToArray();
         if(!Depths(t,out var depth)){reason="UNBALANCED_SOURCE";return false;}
+        if(!HasChunkLifecycle(candidate,t,depth))
+        {
+            // Recover only our exact recognized helper/writer/entry/sleep
+            // fragments. No native lane may outlive an unproven owner, and
+            // no extra registrar may be invoked by a library at load time.
+            // This is the existing generator's authoritative source state,
+            // not a follow-up patch. Keep unrelated transforms unchanged.
+            if(candidate!=source)
+            {
+                next=candidate;reason="OWNED_SCALAR_BRIDGE_REMOVED_NO_CHUNK_LIFECYCLE";
+                return true;
+            }
+            reason="NO_AUTHOR_CHUNK_LIFECYCLE";return false;
+        }
         if(t.Any(x=>x.Groups["id"].Success&&x.Value is "debug" or "getupvalue" or "setupvalue" or "upvaluejoin" or
             "getfenv" or "setfenv" or "_G" or "_ENV" or "ffi" or "load" or "loadstring" or "loadfile" or "dofile" or "goto"))
         {reason="REFLECTION_OR_DYNAMIC_ENVIRONMENT";return false;}
