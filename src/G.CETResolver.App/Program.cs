@@ -78,6 +78,7 @@ internal static class Program
                 result.FamilyCount,
                 result.RankedCallbackCount,
                 result.GenericResolvedCount,
+                result.SourceGenericReadyFileCount,
                 result.NonFrameOnlyAutoCount,
                 result.FrameOnlyAutoCount,
                 result.SemanticReadyRuleCount,

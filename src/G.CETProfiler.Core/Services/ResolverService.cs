@@ -188,7 +188,18 @@ public static class ResolverService
         // Native source-first optimizations do not require a measured callback.
         // A newly installed untouched CET mod can still receive these even
         // when the selected capture has no entry for that owner.
-        var sourceGenericReady = NativeReadReuseSource.Analyze(modsRoot).Length;
+        var scalarReadyFiles=PassGeneratorService.AnalyzeScalarObserverDemand(modsRoot,effectiveRuntime,
+            out var scalarCandidates);
+        var sourceGenericReady = NativeReadReuseSource.Analyze(modsRoot).Select(x=>x.RelativeFile)
+            .Concat(scalarReadyFiles).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        augmented["nativeScalarObserverDemand"] = JsonSerializer.SerializeToNode(new {
+            contract="GCET_NATIVE_SCALAR_OBSERVER_DEMAND_V1",
+            source="CURRENT_INSTALLED_LUA_NOT_CAPTURE_GATED",
+            sourceReadyFileCount=scalarReadyFiles.Length,
+            candidates=scalarCandidates,
+            runtimePerformance="NOT_MEASURED"
+        });
+        augmented["sourceGenericReadyFileCount"]=sourceGenericReady;
 
         var resolverPath = Path.Combine(captureRoot, ResultReportService.ResolverResolutionFileName);
         File.WriteAllText(

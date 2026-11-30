@@ -223,7 +223,7 @@ public static class PassGeneratorService
             transformManifest);
         observerDemandIntegrated |= afterDemandIntegrated;
         var observerScheduleBindingTransforms=ZeroEngineObserverDemandSource.TryStageScheduleBinding(
-            ref fixedRuntime,observerDemandIntegrated,transformManifest);
+            ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,transformManifest);
         centralDemandTransforms += observerDemandTransforms + lazyObserverDemandTransforms + afterObserverDemandTransforms + observerScheduleBindingTransforms;
         // The pose reader is a mechanical generic transform, not a semantic rule.
         // It still participates in framework-only generation eligibility.
@@ -276,14 +276,12 @@ public static class PassGeneratorService
         // roster or a scanner/keybind lookup. No native capability, no hooks.
         // The later source-owner writer re-proves any affected mirror.
         var scalarObserverTransforms=0;
-        if(observerDemandIntegrated &&
-            fixedRuntime.Files.TryGetValue(ZeroEngineDemandSource.InitPath,out var scalarHostBytes))
+        if(effectiveRuntime.Native?.HasObserverDemand==true &&
+            HasScalarObserverTransport(fixedRuntime,requireInstalled:true))
         {
-            var scalarHost=NativeReadReuseSource.Decode(scalarHostBytes);
-            if(ZeroEngineObserverDemandSource.TryScheduleBindingHost(scalarHost,out var scalarHostProof)&&
-                scalarHostProof==scalarHost)
-                scalarObserverTransforms=TryStageScalarObserverDemand(
-                    modsRoot,staged,appliedTransformsByFile,transformManifest,skipped);
+            observerDemandIntegrated=true;
+            scalarObserverTransforms=TryStageScalarObserverDemand(
+                modsRoot,staged,appliedTransformsByFile,transformManifest,skipped);
         }
 
         // NATIVE STATIC-LOCATION INVENTORY: inspect final generic source and
@@ -2314,7 +2312,34 @@ public static class PassGeneratorService
         return string.Join("\n", lines);
     }
 
-    private static int TryStageScalarObserverDemand(string modsRoot,Dictionary<string,byte[]> staged,
+    // Shared dependency proof for the read-only projection and generation.
+    // Direct observers must not depend on a compatible ActionRouter owner.
+    internal static bool HasScalarObserverTransport(FixedZeroEngineBuild framework,bool requireInstalled)
+    {
+        if(!framework.Files.TryGetValue(ZeroEngineDemandSource.InitPath,out var hb)||
+            !framework.Files.TryGetValue(ZeroEngineDemandSource.SchedulerPath,out var sb))return false;
+        var host=NativeReadReuseSource.Decode(hb);var scheduler=NativeReadReuseSource.Decode(sb);
+        return ZeroEngineObserverDemandSource.TryScheduleBindingHost(host,out var hn)&&
+            ZeroEngineObserverDemandSource.TryScheduler(scheduler,out var sn)&&
+            (!requireInstalled||(host==hn&&scheduler==sn));
+    }
+
+    // ANALYZE invokes the same generation owner on a disposable in-memory
+    // projection. It must never advertise a completed scalar group as new
+    // or use a different lexical proof from the actual generator.
+    internal static string[] AnalyzeScalarObserverDemand(string modsRoot,EffectiveRuntimeView runtime,
+        out List<object> candidates)
+    {
+        candidates=new();
+        if(runtime.Native?.HasObserverDemand!=true||runtime.Framework is not { } framework||
+            !HasScalarObserverTransport(framework,requireInstalled:false))return Array.Empty<string>();
+        var staged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+        TryStageScalarObserverDemand(modsRoot,staged,new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase),
+            candidates,new List<object>());
+        return staged.Keys.OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    internal static int TryStageScalarObserverDemand(string modsRoot,Dictionary<string,byte[]> staged,
         Dictionary<string,int> counts,List<object> manifest,List<object> skipped)
     {
         var applied=0;
@@ -2326,6 +2351,8 @@ public static class PassGeneratorService
             if(owner.Equals("0-Engine",StringComparison.OrdinalIgnoreCase)||
                 owner.Equals("G-GC",StringComparison.OrdinalIgnoreCase)||
                 owner.Equals("G-CET",StringComparison.OrdinalIgnoreCase)||
+                owner.Equals("G-CET-Profiler",StringComparison.OrdinalIgnoreCase)||
+                rel.Contains("/GCET_Semantic/",StringComparison.OrdinalIgnoreCase)||
                 ModOptimizationBlacklist.IsBlacklistedPath(rel)||
                 !CetModPresence.HasInstalledSource(modsRoot,rel))continue;
             var input=staged.TryGetValue(rel,out var existing)?existing:File.ReadAllBytes(path);

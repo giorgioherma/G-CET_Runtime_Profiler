@@ -154,7 +154,65 @@ end)
     if($adopted.Count -ne 1){throw 'UNMEASURED_NEW_OWNER_GENERIC_ADOPTION_FAILED'}
     $other=@($newManifest.transforms | Where-Object {$_.file -ne "$owner/init.lua"})
     if($other.Count -gt 0){throw 'NEW_OWNER_PASS_REGENERATED_COMPLETED_OTHER_MODS'}
-    Write-Host 'Repeated first-pass sources: 0 new, 0 failures; unmeasured new owner generic adoption PASS'
+    # A new source-only observer group must be visible to ANALYZE even if
+    # neither its owner nor callback family exists in the historical capture.
+    $scalarOwner='GCET_NewScalar_Regression'
+    $scalarDir=Join-Path $live $scalarOwner
+    New-Item -ItemType Directory -Force -Path $scalarDir | Out-Null
+    [IO.File]::WriteAllText((Join-Path $scalarDir 'init.lua'),@'
+local available = false
+registerForEvent("onInit", function()
+    Observe("ArbitraryClass", "Event", function()
+        if not available then return end
+        doWork()
+    end)
+    ObserveAfter("AnotherClass", "Event", function()
+        if not available then return end
+        doOtherWork()
+    end)
+end)
+registerHotkey("wake", "Wake", function()
+    available = true
+end)
+registerHotkey("sleep", "Sleep", function()
+    available = false
+end)
+'@,[Text.UTF8Encoding]::new($false))
+    $scalarAnalysis=(& $ResolverExe --capture $Capture --mods $live --json | ConvertFrom-Json)
+    if($LASTEXITCODE -ne 0 -or !$scalarAnalysis.ok){throw 'SCALAR_SOURCE_ONLY_ANALYSIS_FAILED'}
+    $scalarReport=Get-Content -LiteralPath $scalarAnalysis.ResolverPath -Raw | ConvertFrom-Json
+    $scalarReady=@($scalarReport.nativeScalarObserverDemand.candidates | Where-Object {
+        $_.file -eq "$scalarOwner/init.lua"
+    })
+    if($scalarReady.Count -ne 1 -or [int]$scalarReady[0].observerLanes -ne 2 -or
+       [int]$scalarReady[0].writerEdges -ne 2 -or [int]$scalarAnalysis.SourceGenericReadyFileCount -lt 2){
+        throw 'SCALAR_SOURCE_ONLY_READINESS_MISSING'
+    }
+    $scalarZip=Join-Path $root 'scalar-owner.zip'
+    $scalarResult=(& $ResolverExe --capture $Capture --mods $live --generate-pass --pass-output $scalarZip --json | ConvertFrom-Json)
+    if($LASTEXITCODE -ne 0 -or !$scalarResult.ok -or !$scalarResult.pass){throw 'SCALAR_SOURCE_ONLY_GENERATION_FAILED'}
+    $scalarManifest=Get-Content -LiteralPath (Join-Path $root 'scalar-owner.json') -Raw | ConvertFrom-Json
+    $scalarGenerated=@($scalarManifest.transforms | Where-Object {
+        $_.type -eq 'NATIVE_SCALAR_OBSERVER_DEMAND' -and $_.file -eq "$scalarOwner/init.lua"
+    })
+    if($scalarGenerated.Count -ne 1 -or [int]$scalarGenerated[0].observerLanes -ne 2){
+        throw 'SCALAR_SOURCE_ONLY_GENERATION_MISMATCH'
+    }
+    # Apply the actual generated overlay then confirm readiness disappears.
+    $scalarExtract=Join-Path $root 'scalar-extract'
+    Expand-Archive -LiteralPath $scalarZip -DestinationPath $scalarExtract -Force
+    $scalarOverlay=Join-Path $scalarExtract 'bin/x64/plugins/cyber_engine_tweaks/mods'
+    Get-ChildItem -LiteralPath $scalarOverlay -Recurse -File | ForEach-Object {
+        $relative=[IO.Path]::GetRelativePath($scalarOverlay,$_.FullName)
+        $target=Join-Path $live $relative
+        New-Item -ItemType Directory -Force (Split-Path -Parent $target) | Out-Null
+        Copy-Item -LiteralPath $_.FullName -Destination $target -Force
+    }
+    $scalarRepeat=(& $ResolverExe --capture $Capture --mods $live --json | ConvertFrom-Json)
+    if($LASTEXITCODE -ne 0 -or !$scalarRepeat.ok -or [int]$scalarRepeat.SourceGenericReadyFileCount -ne 0){
+        throw 'SCALAR_SOURCE_ONLY_COMPLETED_READINESS_NOT_ZERO'
+    }
+    Write-Host 'Repeated first-pass sources: 0 new, 0 failures; unmeasured new owner generic adoption and scalar readiness/generation/completion PASS'
 }
 finally {
     Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
