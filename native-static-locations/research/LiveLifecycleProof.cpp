@@ -97,11 +97,11 @@ void UnwindInfo(uint8_t* dst,uint8_t prologue,uint8_t offset,uint32_t handler,bo
 static void CheckProductionIslands(){
     auto arena=std::make_unique<GuardArena>();Check(arena->Base()!=nullptr,"island arena");
     auto* p=arena->Base();
-    struct Control {std::atomic<uint8_t> armed{0};uint64_t owner=GetCurrentThreadId(),name=0x12345678;};
+    struct Control {std::atomic<uint8_t> armed{0};uint64_t name=0x12345678;};
     auto* ctl=new(p+4096+1024) Control;
     const uint8_t original[]={0xb8,1,0,0,0,0xc3},scope[]={0xb8,2,0,0,0,0xc3};
     std::memcpy(p+128,original,sizeof(original));std::memcpy(p+160,scope,sizeof(scope));
-    EmitDiscoveryTail(p,reinterpret_cast<uintptr_t>(&ctl->armed),reinterpret_cast<uintptr_t>(&ctl->owner),
+    EmitDiscoveryTail(p,reinterpret_cast<uintptr_t>(&ctl->armed),
                       reinterpret_cast<uintptr_t>(&ctl->name),reinterpret_cast<uintptr_t>(p+160),
                       reinterpret_cast<uintptr_t>(p+128));
     // push rbx; push r12; mov r12,rcx; cmp edx,0; jmp clear island
@@ -130,7 +130,7 @@ static void CheckProductionIslands(){
     Check(tail(&chain)==1,"disarmed stock tail");
     ctl->armed=1;
     Check(tail(&chain)==2&&tail(&other)==1,"target-only armed scope");
-    std::thread otherThread([&]{Check(tail(&chain)==1,"foreign-thread discovery scope");});otherThread.join();
+    std::thread otherThread([&]{Check(tail(&chain)==2&&tail(&other)==1,"cross-thread target-only discovery scope");});otherThread.join();
     using Clear=int(*)(void*,int);
     auto clear=reinterpret_cast<Clear>(p+256);
     std::array<uint64_t,8> args{};args[6]=17;
@@ -140,7 +140,7 @@ static void CheckProductionIslands(){
     ctl->armed=1;
     Check(clear(args.data(),1)==17&&arena->Epoch().Current()==0&&ctl->armed==0,"Clear NZF, MOV and invalidation");
     Check(arena->ReclaimMetadataAfterDrain(),"retire production island fixture");
-    std::cout<<"Production discovery/locked Clear islands, target/thread scope, both flags and epoch PASS\n";
+    std::cout<<"Production discovery/locked Clear islands, target/cross-thread scope, both flags and epoch PASS\n";
 }
 int main(){
     CheckProductionIslands();

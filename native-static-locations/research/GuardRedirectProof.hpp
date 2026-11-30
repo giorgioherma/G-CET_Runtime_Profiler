@@ -150,7 +150,7 @@ inline void CheckSynchronizedGuardLifetime(){
 }
 struct GuardData {
     cet_dispatch::DispatchEpoch epoch;
-    cet_dispatch::ObserverBinding binding{epoch,GetCurrentThreadId()};
+    cet_dispatch::ObserverBinding binding{epoch};
 };
 
 inline void CheckGuardRedirect(const std::filesystem::path& path,uint8_t* image,size_t imageSize){

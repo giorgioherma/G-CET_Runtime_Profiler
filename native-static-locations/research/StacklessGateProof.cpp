@@ -37,7 +37,7 @@ struct Arena {
 };
 struct Data {
     DispatchEpoch epoch;
-    ObserverBinding binding{epoch,GetCurrentThreadId()};
+    ObserverBinding binding{epoch};
 };
 using Run=int(*)(const void*);
 // Executable Windows x64 fixture for the individual loop. The original
@@ -219,9 +219,12 @@ int main(){
     f.Word(0,0x9000);verify(f,1,"different trampoline");f.Word(0,id.trampoline);
     std::thread other([&]{
         Check(__readgsqword(0x48)==GetCurrentThreadId(),"foreign TEB identity");
-        verify(f,1,"foreign dispatch thread");
+        verify(f,2,"exact dormant chain on callback thread");
+        verify(foreign,1,"unmanaged chain on callback thread");
+        Check(d->binding.SetDemand(GetCurrentThreadId(),handle,true),"cross-thread wake");
+        verify(f,1,"callback thread sees own wake");
     });other.join();
-    Check(d->binding.SetDemand(thread,handle,true),"wake");verify(f,1,"immediate wake");
+    verify(f,1,"preparation thread sees completed cross-thread wake");
     Check(d->binding.SetDemand(thread,handle,false),"sleep again");verify(f,2,"immediate sleep");
     {DispatchEpoch::Invalidation clear(d->epoch);verify(f,1,"Clear in progress");}
     verify(f,1,"pointer reuse after Clear");

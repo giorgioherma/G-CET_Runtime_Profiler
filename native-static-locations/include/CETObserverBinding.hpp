@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <mutex>
 #include <span>
 
 namespace gcet::cet_dispatch {
@@ -66,7 +67,8 @@ private:
 // A process-local epoch for CET Clear/reload. Multiple/nested invalidations
 // fail open until the last completes. A stale pointer can never reauthorize
 // an old handle just because the CET allocator reuses the same address.
-// Clear may begin on any thread; the callback mirror is owner-thread-only.
+// Clear may begin on any thread. The live sole-Before mirror publishes
+// immutable identity and atomic sleep authorization across threads.
 class DispatchEpoch {
 public:
     using Token=uint64_t;
@@ -116,65 +118,80 @@ private:
     std::atomic<uint64_t> clearDepth_{0};
 };
 
-// One binding record, reusable for each source-proven native chain. This
-// mirrors the canonical Scheduler's already-computed boolean demand only.
-// No consumer counting, timer, frame polling or native scheduling policy.
-// Caller MUST serialize these methods on the proven dispatch/owner thread,
-// except a nonowner query with its own real thread id (short-circuit before
-// touching owner-only fields). Hook lifecycle must establish that owner
-// before publishing the record and keep it immutable through attachment.
+// One existing sole-Before binding, now independent of the preparation
+// thread. Only an exact, source-owned callback under CET's shared lock
+// may bind. Control operations serialize cold mutations; dispatch never
+// takes this mutex. Identity is written once and never recycled within
+// the attachment, including across Clear. A changed identity fails open.
+// A nonzero sleeping handle is the sole release-published authorization;
+// readers acquire it before inspecting immutable identity and recheck it
+// after all live membership/epoch tests. A wake/release revokes it first.
+// In-flight dispatch already admitted before a concurrent wake is not
+// retroactively restarted, just as a callback already entered is not.
 class ObserverBinding {
 public:
     using Handle=uint64_t;
     using Thread=uint64_t;
     struct GuardState {
-        const Thread owner;
-        Handle handle=0;
-        DispatchEpoch::Token token=0;
+        std::atomic<Handle> sleeping{0};
+        std::atomic<DispatchEpoch::Token> token{0};
         SoleBeforeIdentity identity{};
-        uint8_t active=1;
     };
+    static_assert(std::atomic<Handle>::is_always_lock_free);
     const GuardState& Guard() const noexcept {return state_;}
-    ObserverBinding(const DispatchEpoch& epoch,Thread owner) noexcept:epoch_(epoch),state_{owner}{}
+    explicit ObserverBinding(const DispatchEpoch& epoch) noexcept:epoch_(epoch){}
     ObserverBinding(const ObserverBinding&)=delete;
     ObserverBinding& operator=(const ObserverBinding&)=delete;
 
-    // Only invoke from a source-proven original managed Before callback,
-    // scoped to its exact ExecuteChain invocation. The live entry adapter
-    // must verify the target function/owner and actual callback identity.
-    // Binding initially remains active; a separate demand transition may sleep.
+    // Thread is the actual invoking thread, not an ownership credential.
+    // Caller proves exact TLS ExecuteChain scope and current CET lock.
     Handle Bind(Thread thread,DispatchEpoch::Token token,SoleBeforeIdentity identity) noexcept {
-        if(!Owner(thread)||!identity||!epoch_.Matches(token))return 0;
-        if(state_.handle&&epoch_.Matches(state_.token)){
-            // Never replace or reset an existing live binding silently.
-            return state_.identity==identity?state_.handle:0;
-        }
+        if(!thread||!identity||!epoch_.Matches(token))return 0;
+        std::lock_guard lock(control_);
+        if(!epoch_.Matches(token))return 0;
+        if(state_.identity&&state_.identity!=identity)return 0;
+        if(handle_&&epoch_.Matches(state_.token.load(std::memory_order_relaxed)))
+            return handle_;
         if(next_==std::numeric_limits<Handle>::max())return 0;
-        state_.token=token;state_.identity=identity;state_.active=true;state_.handle=++next_;
-        return state_.handle;
+        state_.sleeping.store(0,std::memory_order_release);
+        if(!state_.identity)state_.identity=identity;
+        state_.token.store(token,std::memory_order_relaxed);
+        handle_=++next_;
+        return handle_;
+    }
+    bool HasLiveBinding() const noexcept {
+        std::lock_guard lock(control_);
+        return Valid(handle_);
     }
     bool SetDemand(Thread thread,Handle handle,bool active) noexcept {
-        if(!Owner(thread)||!Valid(handle))return false;
-        state_.active=active;
+        if(!thread)return false;
+        std::lock_guard lock(control_);
+        if(!Valid(handle))return false;
+        state_.sleeping.store(active?0:handle,std::memory_order_release);
         return true;
     }
     bool Release(Thread thread,Handle handle) noexcept {
-        if(!Owner(thread)||!Valid(handle))return false;
-        state_.handle=0;state_.token=0;state_.identity={};state_.active=true;
+        if(!thread)return false;
+        std::lock_guard lock(control_);
+        if(!Valid(handle))return false;
+        state_.sleeping.store(0,std::memory_order_release);
+        handle_=0;
         return true;
     }
     bool CanBypass(Thread thread,SoleBeforeIdentity actual) const noexcept {
-        // Actual membership is sampled under CET's own existing shared
-        // lock on THIS dispatch. If a foreign observer was appended, a
-        // callback changed, GC is owed, or the chain moved, retain stock.
-        return Owner(thread)&&actual&&state_.handle&&!state_.active&&actual==state_.identity&&epoch_.Matches(state_.token);
+        if(!thread||!actual||!state_.sleeping.load(std::memory_order_acquire))return false;
+        return actual==state_.identity&&
+            epoch_.Matches(state_.token.load(std::memory_order_acquire))&&
+            state_.sleeping.load(std::memory_order_acquire)!=0;
     }
 private:
-    bool Owner(Thread thread) const noexcept {return state_.owner&&thread==state_.owner;}
-    bool Valid(Handle handle) const noexcept {return handle&&handle==state_.handle&&epoch_.Matches(state_.token);}
+    bool Valid(Handle handle) const noexcept {
+        return handle&&handle==handle_&&epoch_.Matches(state_.token.load(std::memory_order_relaxed));
+    }
     const DispatchEpoch& epoch_;
-    GuardState state_;
-    Handle next_=0;
+    GuardState state_{};
+    mutable std::mutex control_;
+    Handle handle_=0,next_=0;
 };
 
  // Generic individual-context mirror. Experimental until the live

@@ -152,8 +152,9 @@ class GuardArena {
     static constexpr size_t Bytes=8192,CodeBytes=4096;
     struct NativeData {
         cet_dispatch::DispatchEpoch epoch;
-        cet_dispatch::ObserverBinding binding{epoch,GetCurrentThreadId()};
+        cet_dispatch::ObserverBinding binding{epoch};
     };
+    static_assert(sizeof(NativeData)<=1024,"observer discovery storage overlap");
     NativeData* data_=nullptr;
     std::array<RUNTIME_FUNCTION,4> functions_{};
     std::array<cet_dispatch::PersonalityMap,3> maps_{};

@@ -2,9 +2,61 @@
 #include <array>
 #include <cstdlib>
 #include <iostream>
+#include <thread>
 using namespace gcet::cet_dispatch;
 static void Check(bool pass,const char* why){if(!pass){std::cerr<<why<<'\n';std::abort();}}
+static void CrossThreadSole(){
+    DispatchEpoch epoch;
+    ObserverBinding binding(epoch);
+    SoleBeforeIdentity id{0x1000,0x2000,0x3000,0x4000,0x5000};
+    auto foreign=id;foreign.context+=8;
+    ObserverBinding::Handle h=0;
+    const auto token=epoch.Current();
+    // Preparation/control and actual managed callback are distinct threads.
+    std::thread callback([&]{
+        h=binding.Bind(2,token,id);
+        Check(h&&!binding.CanBypass(2,id),"callback binds active on different thread");
+        Check(binding.SetDemand(2,h,false),"callback publishes existing Lua sleep");
+    });callback.join();
+    Check(binding.HasLiveBinding()&&binding.CanBypass(1,id),"scheduler sees published sleep");
+    std::thread dispatcher([&]{
+        Check(binding.CanBypass(3,id)&&!binding.CanBypass(3,foreign),"exact identity across threads");
+    });dispatcher.join();
+    Check(binding.SetDemand(1,h,true),"scheduler wake");
+    std::thread awakened([&]{Check(!binding.CanBypass(2,id),"completed wake observed by callback");});awakened.join();
+    Check(binding.SetDemand(1,h,false),"scheduler sleep");
+    // Actual concurrent dispatch and control (no sleep/active count claim
+    // during an in-flight transition). Every completed wake must be seen.
+    std::atomic<unsigned> phase{0};
+    std::thread reader([&]{
+        for(unsigned i=1;i<=2000;++i){
+            while(phase.load(std::memory_order_acquire)!=2*i-1)std::this_thread::yield();
+            Check(!binding.CanBypass(2,id),"completed wake lost");
+            Check(!binding.CanBypass(2,foreign),"foreign admitted");
+            phase.store(2*i,std::memory_order_release);
+        }
+    });
+    for(unsigned i=1;i<=2000;++i){
+        Check(binding.SetDemand(1,h,true),"wake cycle");
+        phase.store(2*i-1,std::memory_order_release);
+        while(phase.load(std::memory_order_acquire)!=2*i)std::this_thread::yield();
+        Check(binding.SetDemand(1,h,false),"sleep cycle");
+    }
+    reader.join();
+    {DispatchEpoch::Invalidation clear(epoch);
+     Check(!binding.CanBypass(2,id)&&!binding.SetDemand(1,h,false),"Clear revokes sleep");}
+    auto next=binding.Bind(3,epoch.Current(),id);
+    Check(next&&next!=h&&!binding.CanBypass(2,id),"same identity fresh epoch active");
+    Check(!binding.SetDemand(1,h,false)&&!binding.Release(1,h),"stale handle cannot mutate new record");
+    Check(binding.SetDemand(1,next,false),"fresh sleep");
+    std::thread release([&]{Check(binding.Release(2,next),"cross-thread release");});release.join();
+    Check(!binding.CanBypass(3,id)&&!binding.HasLiveBinding(),"release revokes authorization");
+    Check(!binding.Bind(2,epoch.Current(),foreign),"changed immutable identity refused");
+    auto again=binding.Bind(2,epoch.Current(),id);
+    Check(again&&again!=next&&!binding.CanBypass(1,id),"same identity rebind starts active");
+}
 int main(){
+    CrossThreadSole();
     DispatchEpoch epoch;
     constexpr uint64_t owner=17,foreign=18;
     constexpr uintptr_t chain=0x1000;
@@ -48,5 +100,5 @@ int main(){
           !table.CanBypassBefore(owner,0x1080,1,0,0,false)&&
           table.CanSkip(owner,{0x1080,0x4010,ObserverPhase::Before}),"only affected chain refuses bypass");
     Check(table.Release(owner,t1)&&!table.CanBypassBefore(owner,0x1080,1,0,0,false),"no unsafe slot recycling");
-    std::cout<<"PASS native-only demand table, append, phase ordering, Clear, aggregate collision\n";
+    std::cout<<"PASS cross-thread sole binding, wake, release, immutable identity, demand table, append, phase ordering, Clear, aggregate collision\n";
 }

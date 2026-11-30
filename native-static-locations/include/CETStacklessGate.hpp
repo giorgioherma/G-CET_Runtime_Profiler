@@ -1,6 +1,6 @@
 #pragma once
 // Research-only x64 branch-island emitter. No patch installer. The only
-// writable state is ObserverBinding's existing owner-thread GuardState.
+// writable state is ObserverBinding's existing atomic GuardState.
 // A production installer must establish lock, identity, address range,
 // unwind/EH, thread quiescence and complete restoration independently.
 #include "CETObserverBinding.hpp"
@@ -78,12 +78,10 @@ public:
         const auto depth=reinterpret_cast<uintptr_t>(&epoch.ClearDepthWord());
         // Original CET empty branch ALWAYS wins, even if no G-CET binding.
         StockCompare();Branch(0x85,sleep_);
-        // TEB ClientId.UniqueThread: independently validated against
-        // GetCurrentThreadId on the actual Windows test threads.
-        Bytes({0x65,0x48,0x8b,0x04,0x25,0x48,0,0,0});
-        CmpState(s+offsetof(State,owner));NE();
-        CmpZero(s+offsetof(State,handle),true);E();
-        CmpZero(s+offsetof(State,active),false);NE();
+        // Aligned x64 loads are acquire-ordered (TSO). The nonzero
+        // release-published sleep handle makes immutable identity visible.
+        const auto sleeping=s+offsetof(State,sleeping);
+        CmpZero(sleeping,true);E();
         Bytes({0x4c,0x3b,r15_?uint8_t{0x3d}:uint8_t{0x35}});
         Rip(id+offsetof(SoleBeforeIdentity,chain));NE();
         Epoch(ep,depth,token);
@@ -101,6 +99,9 @@ public:
         EmptyVector(56,64,72);EmptyVector(88,96,104);
         Load(24);Bytes({0x48,0x8b,0});CmpState(id+offsetof(SoleBeforeIdentity,context));NE();
         Epoch(ep,depth,token);
+        // Last demand read is the bypass decision point. A completed
+        // cross-thread wake/release before this read must take stock.
+        CmpZero(sleeping,true);E();
         const auto empty=base_+code_.size();
         // Windows x64 recognizes an unconditional tail jump as an epilogue,
         // even though this island did not unwind CET's frame. A conditional

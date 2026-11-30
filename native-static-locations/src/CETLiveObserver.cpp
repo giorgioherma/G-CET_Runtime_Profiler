@@ -29,7 +29,6 @@ struct Session {
     const DispatchImageLayout* layout=nullptr;
     uintptr_t root=0,parent=0;
     uint64_t fullName=0;
-    DWORD owner=0;
     void* mutex=nullptr;
     ExecuteFn execute=nullptr;
     std::unique_ptr<GuardArena> arena;
@@ -90,7 +89,7 @@ bool ExecuteScope(const void* chain,void* lock,void* context,void* args,void* re
     const auto original=originalEntry.load(std::memory_order_acquire);
     auto* s=session.load(std::memory_order_acquire);
     if(!s||s->retiring.load(std::memory_order_acquire)||
-       s->owner!=GetCurrentThreadId()||!s->discovery->armed.load(std::memory_order_acquire))
+       !s->discovery->armed.load(std::memory_order_acquire))
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     // Only the existing armed discovery path reaches here; no extra reads
     // or logging in ordinary OnAction dispatch.
@@ -195,7 +194,6 @@ bool PrepareCode(Session& s){
     constexpr uint32_t BridgeThunk=3328,CallThunk=3072,ClearIsland=2048,ClearInfo=2816;
     AbsoluteTail(p+BridgeThunk,reinterpret_cast<uintptr_t>(&Bridge));
     EmitDiscoveryTail(p+CallThunk,reinterpret_cast<uintptr_t>(&s.discovery->armed),
-                      reinterpret_cast<uintptr_t>(&s.arena->Binding().Guard().owner),
                       reinterpret_cast<uintptr_t>(&s.discovery->fullName),
                       reinterpret_cast<uintptr_t>(&ExecuteScope),base+layout.execute);
     for(size_t i=0;i<2;++i){
@@ -273,8 +271,8 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
     if(!control)return Refuse("lifecycle-lock-busy");
     if(closed.load(std::memory_order_acquire))return Refuse("retired-during-prepare");
     if(auto* s=session.load(std::memory_order_acquire)){
-        if(s->retiring||s->owner!=GetCurrentThreadId()||s->parent!=parent||s->fullName!=fullName)return Refuse("existing-session-target-or-thread-refused");
-        if(!s->arena->Epoch().Matches(s->arena->Binding().Guard().token))
+        if(s->retiring||s->parent!=parent||s->fullName!=fullName)return Refuse("existing-session-target-refused");
+        if(!s->arena->Binding().HasLiveBinding())
             s->discovery->armed.store(1,std::memory_order_release);
         if(closed.load(std::memory_order_acquire)){Disable(*s);return Refuse("retired-during-rearm");}
         Status("existing-session-accepted");return true;
@@ -303,7 +301,7 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
         // hold ordinary module references, not permanent Windows PINs.
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
               reinterpret_cast<LPCWSTR>(&PrepareObserver),&s->self.h))return Refuse("native-module-reference-failed");
-        s->parent=parent;s->fullName=fullName;s->owner=GetCurrentThreadId();
+        s->parent=parent;s->fullName=fullName;
         s->mutex=reinterpret_cast<void*>(s->root+OwnerLayout::MutexOffset);
         s->execute=reinterpret_cast<ExecuteFn>(base+s->layout->execute);
         ExistingMutexLease lease(s->mutex);
@@ -349,7 +347,7 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept {
 const char* ObserverLastStatus() noexcept {return observerStatus;}
 int32_t BindObserver() noexcept {
     auto* s=session.load(std::memory_order_acquire);
-    if(!s||s->retiring||closed||s->owner!=GetCurrentThreadId()){Status("bind-no-live-owner-session");return 0;}
+    if(!s||s->retiring||closed){Status("bind-no-live-owner-session");return 0;}
     if(!currentChain||!s->discovery->armed.load(std::memory_order_acquire)){
         Status(discoveryStatus);
         s->discovery->armed.store(0,std::memory_order_release);return 0;
@@ -358,7 +356,7 @@ int32_t BindObserver() noexcept {
     if(!Target(*s,id)){Status("bind-current-chain-identity-refused");s->discovery->armed.store(0,std::memory_order_release);return 0;}
     auto& epoch=s->arena->Epoch();
     if(!epoch.Current()&&!epoch.CompleteLockedClear()){Status("bind-epoch-refused");return 0;}
-    const auto handle=s->arena->Binding().Bind(s->owner,epoch.Current(),id);
+    const auto handle=s->arena->Binding().Bind(GetCurrentThreadId(),epoch.Current(),id);
     s->discovery->armed.store(0,std::memory_order_release);
     if(handle>INT32_MAX||s->retiring||closed){Status("bind-handle-or-lifetime-refused");epoch.Disable();return 0;}
     Status(handle?"bound-exact-sole-before":"bind-record-refused");

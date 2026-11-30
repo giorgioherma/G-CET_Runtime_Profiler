@@ -99,12 +99,12 @@ int main(){
     Check(f.Read()==first,"allocated empty After rejected");
 
     DispatchEpoch epoch;
-    ObserverBinding binding(epoch,17);
+    ObserverBinding binding(epoch);
     auto token=epoch.Current();
-    Check(!binding.Bind(18,token,first)&&!binding.Bind(17,0,first),"foreign thread or invalid epoch admitted");
-    auto handle=binding.Bind(17,token,first);
+    Check(!binding.Bind(0,token,first)&&!binding.Bind(17,0,first),"invalid invocation or epoch admitted");
+    auto handle=binding.Bind(18,token,first);
     Check(handle&&!binding.CanBypass(17,first),"binding must start active");
-    Check(!binding.SetDemand(18,handle,false)&&!binding.SetDemand(17,handle+1,false),"foreign mutation");
+    Check(!binding.SetDemand(0,handle,false)&&!binding.SetDemand(17,handle+1,false),"invalid invocation or handle");
     Check(binding.SetDemand(17,handle,false)&&binding.CanBypass(17,f.Read()),"idle admission");
     Check(binding.Bind(17,token,first)==handle&&binding.CanBypass(17,first),"repeat bind reset demand");
     f.context+=8;Check(!binding.CanBypass(17,f.Read())&&!binding.Bind(17,token,f.Read()),"foreign Context identity");
@@ -112,8 +112,9 @@ int main(){
     Check(!binding.CanBypass(17,f.Read()),"relocated chain");f.address=first.chain;
     f.Vector(80,0x7000,0x7008,0x7020);Check(!binding.CanBypass(17,f.Read()),"late override");
     f.Vector(80,0,0,0);
-    Check(!binding.CanBypass(18,first),"foreign thread bypass");
-    Check(binding.SetDemand(17,handle,true)&&!binding.CanBypass(17,first),"immediate reactivation");
+    Check(binding.CanBypass(18,first),"same exact chain on another thread");
+    std::thread wake([&]{Check(binding.SetDemand(19,handle,true),"cross-thread wake");});wake.join();
+    Check(!binding.CanBypass(17,first)&&!binding.CanBypass(18,first),"immediate cross-thread reactivation");
     Check(binding.SetDemand(17,handle,false),"sleep transition");
     // Concurrent Clear invalidates before it could destroy/reuse Context;
     // no new binding or old handle can become eligible while Clear is open.
@@ -133,6 +134,8 @@ int main(){
     Check(next&&next!=handle&&!binding.CanBypass(17,first),"fresh epoch must start active");
     Check(!binding.SetDemand(17,handle,false)&&!binding.Release(17,handle),"stale handle mutated new epoch");
     Check(binding.SetDemand(17,next,false)&&binding.Release(17,next)&&!binding.CanBypass(17,first),"release");
+    auto moved=first;moved.chain+=8;
+    Check(!binding.Bind(19,epoch.Current(),moved),"changed published identity refused");
     auto again=binding.Bind(17,epoch.Current(),first);
     Check(again&&again!=next&&!binding.CanBypass(17,first),"released handle reuse");
     std::cout<<"Compiled membership, demand mirroring, foreign chains, reload and stale handles PASS\n";
