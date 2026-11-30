@@ -6,10 +6,15 @@ permissions:
 
 # Native CI only compiles and uploads the native DLL and checksum.
 # The Profiler/Resolver build consumes a pinned successful native artifact.
-# Deliberate, MANUAL ONLY CET C++ build. All routine edits reuse the pinned ASI.
-# Never auto-compile CET on push (including native source changes).
+# Deliberate CET C++ build. All routine edits reuse the pinned ASI.
+# Manual dispatch or explicit checkpoint-file change only; source/docs pushes
+# never trigger compilation. The existing source-delta/branch guard still runs.
 on:
   workflow_dispatch:
+  push:
+    branches: [dev/resolver-profiler-handoff]
+    paths:
+      - 'native-profiler-build/v2.11.0/REBUILD-CHECKPOINT.txt'
 
 jobs:
   rebuild:
