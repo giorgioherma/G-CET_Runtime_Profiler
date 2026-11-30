@@ -33,7 +33,7 @@ struct Fixture {
 };
 void MixedContexts(){
     DispatchEpoch epoch;
-    IndividualObserverBindings<256> bindings(epoch,17);
+    IndividualObserverBindings<256> bindings(epoch);
     std::array<IndividualIdentity,35> ids{};
     std::array<uint64_t,35> handles{};
     for(size_t i=0;i<ids.size();++i){
@@ -46,8 +46,9 @@ void MixedContexts(){
     const IndividualIdentity foreign{0x1000,0x9000,ObserverPhase::Before};
     const IndividualIdentity after{0x1000,ids[1].context,ObserverPhase::After};
     Check(!bindings.CanSkip(17,foreign)&&!bindings.CanSkip(17,after),"unknown phase/context retained");
-    Check(!bindings.CanSkip(18,ids[0]),"foreign thread retained");
-    Check(bindings.SetDemand(17,handles[0],true),"wake first");
+    Check(bindings.CanSkip(18,ids[0])&&!bindings.CanSkip(18,foreign),"exact identity across threads, foreign context retained");
+    std::thread wake([&]{Check(bindings.SetDemand(18,handles[0],true),"cross-thread wake first");});wake.join();
+    Check(!bindings.CanSkip(17,ids[0])&&bindings.CanSkip(17,ids[1]),"wake first visible without waking neighbor");
     std::array<int,36> trace{};size_t used=0,eliminated=0;
     auto invoke=[&](size_t i){
         if(bindings.CanSkip(17,ids[i])){++eliminated;return;}
@@ -67,9 +68,10 @@ void MixedContexts(){
     {DispatchEpoch::Invalidation clear(epoch);
         Check(!bindings.CanSkip(17,ids[5]),"clear invalidates all contexts");}
     Check(!bindings.SetDemand(17,old,false)&&!bindings.CanSkip(17,ids[5]),"stale epoch");
+    bindings.ResetAfterLockedClear(); // all fixture dispatch readers drained
     auto fresh=bindings.Bind(17,epoch.Current(),ids[5]);
     Check(fresh&&fresh!=old&&!bindings.CanSkip(17,ids[5]),"address reuse begins active");
-    IndividualObserverBindings<2> bounded(epoch,17);
+    IndividualObserverBindings<2> bounded(epoch);
     auto a=bounded.Bind(17,epoch.Current(),ids[0]);
     Check(a&&bounded.SetDemand(17,a,false),"bounded slot");
     Check(!bounded.Bind(17,epoch.Current(),ids[2]),"collision refuses only affected binding");
