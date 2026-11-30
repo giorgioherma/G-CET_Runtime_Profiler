@@ -1915,9 +1915,30 @@ foreach ($lazyDemand in $lazyDemandTransforms) {
         throw 'Packaged lazy Before router lost exact entry or registration ownership.'
     }
 }
+$observerScheduleTransforms = @($generatedManifest.transforms | Where-Object {
+    $_.type -eq 'FRAMEWORK_NATIVE_OBSERVER_SCHEDULE_ACTIVATION'
+})
+$hasCompatibilitySchedule = $poseHost -match 'local function __activate\(\)' -and
+    $poseHost -match '__host\.Schedule = __schedule'
+if ($hasCompatibilitySchedule -and $observerScheduleTransforms.Count -ne 1) {
+    throw 'Existing compatibility Scheduler must activate the observer one-shot.'
+}
+if (!$hasCompatibilitySchedule -and $observerScheduleTransforms.Count -ne 0) {
+    throw 'Unexpected observer activation adapter on a different Scheduler owner.'
+}
+foreach ($scheduleDemand in $observerScheduleTransforms) {
+    if ([string]$scheduleDemand.contract -ne 'GCET_FRAMEWORK_NATIVE_OBSERVER_SCHEDULE_ACTIVATION_V1' -or
+        !$scheduleDemand.sourceProof -or !$scheduleDemand.usesExistingActivation -or
+        $scheduleDemand.extraCallbacks -or $scheduleDemand.callbackOrCadenceChanged -or
+        [regex]::Matches($poseHost,'__scheduler\.Demand\.SetObserverSchedule\(function\(\.\.\.\)').Count -ne 1 -or
+        $poseHost -notmatch '__activate\(\)\s+return __scheduler\.NextTick\(\.\.\.\)' -or
+        $afterScheduler -notmatch 'schedule = schedule or __gcetObserverSchedule or Scheduler\.NextTick') {
+        throw 'Observer preparation lost canonical activation ownership.'
+    }
+}
 $expectedPassTransforms = $expectedGenericTransforms + $expectedSharedTransforms +
     $nativeReadReuseTransforms.Count + $readCoordinatorTransforms.Count + $poseReaderTransforms.Count +
-    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count + $lazyDemandTransforms.Count
+    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count + $lazyDemandTransforms.Count + $observerScheduleTransforms.Count
 if ([int]$resolved.pass.TransformCount -ne $expectedPassTransforms) {
     if (Test-Path -LiteralPath $resolved.pass.ManifestPath -PathType Leaf) {
         $failedManifest = Get-Content -LiteralPath $resolved.pass.ManifestPath -Raw | ConvertFrom-Json

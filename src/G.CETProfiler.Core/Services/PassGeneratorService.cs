@@ -222,10 +222,12 @@ public static class PassGeneratorService
             ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,out var afterDemandIntegrated,
             transformManifest);
         observerDemandIntegrated |= afterDemandIntegrated;
-        centralDemandTransforms += observerDemandTransforms + lazyObserverDemandTransforms + afterObserverDemandTransforms;
+        var observerScheduleBindingTransforms=ZeroEngineObserverDemandSource.TryStageScheduleBinding(
+            ref fixedRuntime,observerDemandIntegrated,transformManifest);
+        centralDemandTransforms += observerDemandTransforms + lazyObserverDemandTransforms + afterObserverDemandTransforms + observerScheduleBindingTransforms;
         // The pose reader is a mechanical generic transform, not a semantic rule.
         // It still participates in framework-only generation eligibility.
-        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms - lazyObserverDemandTransforms - afterObserverDemandTransforms;
+        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms - lazyObserverDemandTransforms - afterObserverDemandTransforms - observerScheduleBindingTransforms;
 
         // Direct, source-proven Game.GetPlayer():GetWorldPosition() only:
         // typed native forced-live getter plus original fail-open fallback.

@@ -392,6 +392,65 @@ end
         return 1;
     }
 
+    // Compatibility hosts start their canonical Scheduler on first use.
+    // Native preparation is a cold one-shot, but it still needs that exact
+    // activation edge. Never install another recurring driver.
+    private const string ScheduleBindingHook = """
+if type(__scheduler.Demand) == "table" and type(__scheduler.Demand.SetObserverSchedule) == "function" then
+    __scheduler.Demand.SetObserverSchedule(function(...)
+        __activate()
+        return __scheduler.NextTick(...)
+    end)
+end
+""";
+    internal static bool TryScheduleBindingHost(string source,out string next)
+    {
+        next=source;
+        if(!source.Contains("-- G-CET namespaced scheduler compatibility v1",StringComparison.Ordinal))return false;
+        const string anchor="__host.Schedule = __schedule";
+        var match=Regex.Matches(source,@"(?m)^(?<indent>[ \t]*)"+Regex.Escape(anchor)+@"[ \t]*(?=\r?$)");
+        if(match.Count!=1)return false;
+        var m=match[0];var indent=m.Groups["indent"].Value;
+        var hook=NL(source,indent+ScheduleBindingHook.Replace("\r\n","\n",StringComparison.Ordinal)
+            .Replace("\n","\n"+indent,StringComparison.Ordinal)+"\n");
+        var candidate=source;
+        bool existing=m.Index>=hook.Length&&candidate.AsSpan(m.Index-hook.Length,hook.Length).SequenceEqual(hook.AsSpan());
+        if(existing)candidate=candidate.Remove(m.Index-hook.Length,hook.Length);
+        if(candidate.Contains("SetObserverSchedule",StringComparison.Ordinal))return false;
+        var t=Tokens(candidate);
+        if(ShapeCount(t,"local __ok, __scheduler = pcall(require, \"modules/G-CET/Scheduler\")")!=1||
+            ShapeCount(t,"local function __activate() if __started then return end __scheduler.Init(nil, nil)")!=1||
+            ShapeCount(t,"__started = true")!=1||
+            ShapeCount(t,"__schedule[method] = function(...) __activate() return __scheduler[method](...) end")!=1||
+            ShapeCount(t,anchor)!=1||
+            ShapeCount(t,"pcall(__scheduler.Update,")!=1||
+            t.Count(x=>x.Value=="__activate")!=2)return false;
+        if(existing){next=source;return true;}
+        next=source.Insert(m.Index,hook);return true;
+    }
+
+    internal static int TryStageScheduleBinding(ref FixedZeroEngineBuild framework,bool nativeAvailable,
+        List<object> manifest)
+    {
+        if(!nativeAvailable||
+           !framework.Files.TryGetValue(ZeroEngineDemandSource.InitPath,out var hb)||
+           !framework.Files.TryGetValue(ZeroEngineDemandSource.SchedulerPath,out var sb))return 0;
+        var host=Encoding.UTF8.GetString(hb);var scheduler=Encoding.UTF8.GetString(sb);
+        if(!TryScheduleBindingHost(host,out var hn)||!TryScheduler(scheduler,out var sn))return 0;
+        if(host==hn&&scheduler==sn)return 0;
+        var files=framework.Files.ToDictionary(p=>p.Key,p=>p.Value,StringComparer.OrdinalIgnoreCase);
+        files[ZeroEngineDemandSource.InitPath]=Encoding.UTF8.GetBytes(hn);
+        files[ZeroEngineDemandSource.SchedulerPath]=Encoding.UTF8.GetBytes(sn);
+        framework=framework with{Files=files,FixedInitSha256=Convert.ToHexString(
+            SHA256.HashData(files[ZeroEngineDemandSource.InitPath])).ToLowerInvariant()};
+        manifest.Add(new{type="FRAMEWORK_NATIVE_OBSERVER_SCHEDULE_ACTIVATION",Owner="0-Engine",
+            file=ZeroEngineDemandSource.InitPath,scheduler=ZeroEngineDemandSource.SchedulerPath,
+            contract="GCET_FRAMEWORK_NATIVE_OBSERVER_SCHEDULE_ACTIVATION_V1",sourceProof=true,
+            extraCallbacks=false,callbackOrCadenceChanged=false,usesExistingActivation=true,
+            runtimePerformance="NOT_MEASURED"});
+        return 1;
+    }
+
     private static bool InsertScheduler(ref string source)
     {
         var matches=Regex.Matches(source,@"(?m)^[ \t]*Scheduler\.Demand = demand[ \t]*(?=\r?$)");
@@ -408,12 +467,14 @@ end
         {
             if(Count(candidate,NL(candidate,SchedulerHelper))!=1)
             {
+                var routed=NL(candidate,PreviousRoutedSchedulerHelper);
                 var phaseAware=NL(candidate,PreviousPhaseSchedulerHelper);
                 var ticketed=NL(candidate,TicketSchedulerHelper);
                 var targeted=NL(candidate,TargetSchedulerHelper);
                 var previous=NL(candidate,PreviousSchedulerHelper);
                 var legacy=NL(candidate,LegacySchedulerHelper);
-                var old=Count(candidate,phaseAware)==1?phaseAware:
+                var old=Count(candidate,routed)==1?routed:
+                    Count(candidate,phaseAware)==1?phaseAware:
                     Count(candidate,ticketed)==1?ticketed:
                     Count(candidate,targeted)==1?targeted:
                     Count(candidate,previous)==1?previous:
@@ -1099,18 +1160,32 @@ function demand.OwnObserver(klass, method, setEntry, schedule)
 end
 """;
     // Current phase-aware transport; previous helper retained only for migration.
-    internal static string PreviousPhaseSchedulerHelper =>
+    internal static string PreviousRoutedSchedulerHelper =>
         SchedulerHelper.Replace("\r\n","\n",StringComparison.Ordinal)
-            .Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
+            .Replace(ObserverScheduleHelper.Replace("\r\n","\n",StringComparison.Ordinal)+"\n","",StringComparison.Ordinal)
+            .Replace("schedule = schedule or __gcetObserverSchedule or Scheduler.NextTick",
+                     "schedule = schedule or Scheduler.NextTick",StringComparison.Ordinal);
+    internal static string PreviousPhaseSchedulerHelper =>
+        PreviousRoutedSchedulerHelper.Replace("demand.ObserverPhaseAware = true\n","",StringComparison.Ordinal);
+    private const string ObserverScheduleHelper = """
+local __gcetObserverSchedule
+function demand.SetObserverSchedule(schedule)
+    if type(schedule) == "function" then __gcetObserverSchedule = schedule end
+end
+""";
     internal const string SchedulerHelper = """
 -- G-CET native observer demand v1
 local __gcetObserverLaneId = 0
 local __gcetLegacyObserverClaimed = false
 demand.ObserverPhaseAware = true
+local __gcetObserverSchedule
+function demand.SetObserverSchedule(schedule)
+    if type(schedule) == "function" then __gcetObserverSchedule = schedule end
+end
 function demand.OwnObserver(klass, method, setEntry, schedule, phase)
     phase = phase or "before"
     if phase ~= "before" and phase ~= "after" then return nil end
-    schedule = schedule or Scheduler.NextTick
+    schedule = schedule or __gcetObserverSchedule or Scheduler.NextTick
     __gcetObserverLaneId = __gcetObserverLaneId + 1
     local laneId = __gcetObserverLaneId
     local active, attempted, prepared, handle = true, false, false, 0
