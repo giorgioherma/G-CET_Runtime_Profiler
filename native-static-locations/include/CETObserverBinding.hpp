@@ -274,10 +274,25 @@ using LiveObserverBinding=ObserverBindingTable<64>;
      static_assert(Capacity>=2 && (Capacity&(Capacity-1))==0);
  public:
      using Handle=uint64_t;
+     static constexpr size_t AggregateCapacity=Capacity<64?Capacity:64;
      struct Entry {
          IndividualIdentity id{};
          std::atomic<DispatchEpoch::Token> token{0};
          std::atomic<Handle> sleeping{0};
+     };
+     // Same cold-updated chain aggregate. A seal requires every live Before
+     // member to have an exact individual binding under the original CET
+     // shared lease. The gate checks the sealed live vector extent and
+     // current all-asleep authorization; no hot membership scan.
+     struct ChainSleep {
+         std::atomic<uintptr_t> chain{0},trampoline{0},scripting{0},first{0},last{0};
+         std::atomic<DispatchEpoch::Token> token{0};
+         std::atomic<uint64_t> count{0},members{0},ready{0};
+     };
+     struct AggregateGuardState {
+         static constexpr size_t Capacity=IndividualObserverBindings::AggregateCapacity;
+         std::atomic<uint64_t> mask{0};
+         std::array<ChainSleep,Capacity> slots{};
      };
  private:
      const DispatchEpoch& epoch_;
@@ -289,12 +304,7 @@ using LiveObserverBinding=ObserverBindingTable<64>;
      // All aggregate changes are serialized on the cold control path. A
      // reader takes one bounded sequence snapshot; overlapping mutation is
      // a stock fallback, never a retry or a dispatcher lock.
-     struct ChainSleep {
-         std::atomic<uintptr_t> chain{0};
-         std::atomic<DispatchEpoch::Token> token{0};
-         std::atomic<uint64_t> count{0};
-     };
-     std::array<ChainSleep,Capacity> chains_{};
+     AggregateGuardState aggregate_{};
      DispatchEpoch::Token tableEpoch_=0;
      std::atomic<uint64_t> revision_{0};
      std::atomic<bool> epochConsistencyLost_{false};
@@ -306,7 +316,7 @@ using LiveObserverBinding=ObserverBindingTable<64>;
          ~Mutation(){revision.fetch_add(1);}
      };
      static size_t ChainIndex(uintptr_t chain)noexcept{
-         return static_cast<size_t>((chain>>4)^(chain>>13))&(Capacity-1);
+         return static_cast<size_t>((chain>>4)^(chain>>12))&(AggregateCapacity-1);
      }
      static size_t Index(IndividualIdentity id)noexcept{
          auto h=(id.context>>4)^(id.chain>>4)^(id.context>>13);
@@ -318,28 +328,53 @@ using LiveObserverBinding=ObserverBindingTable<64>;
              entries_[i].sleeping.store(0,std::memory_order_release);
              entries_[i].token.store(0,std::memory_order_relaxed);
              handles_[i]=0;
-             chains_[i].count.store(0);
-             chains_[i].token.store(0);
-             chains_[i].chain.store(0);
+         }
+         aggregate_.mask.store(0,std::memory_order_release);
+         for(auto& c:aggregate_.slots){
+             c.ready.store(0,std::memory_order_release);
+             c.count.store(0);c.members.store(0);c.token.store(0);c.chain.store(0);
+             c.trampoline.store(0);c.scripting.store(0);c.first.store(0);c.last.store(0);
          }
          sleeping_.store(0);tableEpoch_=token;epochConsistencyLost_.store(false);
      }
      void RefreshEpoch(DispatchEpoch::Token token)noexcept{
          if(tableEpoch_!=token)ResetAuthorization(token);
      }
+     void ClearReady(size_t slot)noexcept{
+         aggregate_.slots[slot].ready.store(0,std::memory_order_release);
+         aggregate_.mask.fetch_and(~(uint64_t{1}<<slot),std::memory_order_release);
+     }
+     void PublishReady(size_t slot)noexcept{
+         auto& c=aggregate_.slots[slot];
+         const auto members=c.members.load();
+         if(members>=2&&c.count.load()==members&&epoch_.Matches(c.token.load())&&!epochConsistencyLost_.load()){
+             c.ready.store(members,std::memory_order_release);
+             aggregate_.mask.fetch_or(uint64_t{1}<<slot,std::memory_order_release);
+         }
+     }
+     ChainSleep* ReserveChain(uintptr_t chain,DispatchEpoch::Token token)noexcept{
+         auto& c=aggregate_.slots[ChainIndex(chain)];
+         if(!c.chain.load()){
+             c.chain.store(chain);c.token.store(token);
+         }
+         // No reuse of a colliding slot within an epoch.
+         return c.chain.load()==chain&&c.token.load()==token?&c:nullptr;
+     }
      void ChangeSleep(const Entry& e,bool sleep)noexcept{
          if(e.id.phase!=ObserverPhase::Before)return;
-         auto& c=chains_[ChainIndex(e.id.chain)];
-         const auto token=e.token.load(std::memory_order_relaxed);
-         if(c.token.load()!=token||!c.chain.load()){
-             if(!sleep)return;
-             c.chain.store(e.id.chain);c.token.store(token);c.count.store(0);
-         }
-         // Never recycle a colliding aggregate slot within an epoch.
-         if(c.chain.load()!=e.id.chain)return;
-         if(sleep)c.count.fetch_add(1);
-         else if(c.count.load())c.count.fetch_sub(1);
+         const auto slot=ChainIndex(e.id.chain);
+         auto* c=ReserveChain(e.id.chain,e.token.load(std::memory_order_relaxed));
+         if(!c)return;
+         ClearReady(slot);
+         if(sleep)c->count.fetch_add(1);
+         else if(c->count.load())c->count.fetch_sub(1);
          else epochConsistencyLost_.store(true);
+     }
+     void PublishChain(const Entry& e)noexcept{
+         if(e.id.phase!=ObserverPhase::Before)return;
+         const auto slot=ChainIndex(e.id.chain);
+         const auto& c=aggregate_.slots[slot];
+         if(c.chain.load()==e.id.chain&&c.token.load()==e.token.load())PublishReady(slot);
      }
      Entry* ByHandle(Handle h)noexcept{
          if(!h)return nullptr;
@@ -348,14 +383,18 @@ using LiveObserverBinding=ObserverBindingTable<64>;
          return handles_[i]==h&&epoch_.Matches(e.token.load(std::memory_order_relaxed))?&e:nullptr;
      }
      void Revoke(Entry& e)noexcept{
-         if(e.sleeping.exchange(0,std::memory_order_acq_rel)){
-             ChangeSleep(e,false);sleeping_.fetch_sub(1);
+         if(e.sleeping.load(std::memory_order_relaxed)){
+             // Revoke whole-chain authorization before publishing individual
+             // wake, so no completed wake can leave the aggregate dormant.
+             ChangeSleep(e,false);
+             e.sleeping.store(0,std::memory_order_release);sleeping_.fetch_sub(1);
          }
      }
  public:
      static_assert(std::atomic<Handle>::is_always_lock_free);
      explicit IndividualObserverBindings(const DispatchEpoch& epoch)noexcept:epoch_(epoch){}
      const auto& Entries()const noexcept{return entries_;}
+     const AggregateGuardState& AggregateGuard()const noexcept{return aggregate_;}
      const std::atomic<uint64_t>& SleepingWord()const noexcept{return sleeping_;}
      IndividualObserverBindings(const IndividualObserverBindings&)=delete;
      IndividualObserverBindings& operator=(const IndividualObserverBindings&)=delete;
@@ -386,6 +425,7 @@ using LiveObserverBinding=ObserverBindingTable<64>;
              ChangeSleep(*e,true);
              e->sleeping.store(h,std::memory_order_release);
              sleeping_.fetch_add(1);
+             PublishChain(*e);
          }
          return true;
      }
@@ -396,6 +436,56 @@ using LiveObserverBinding=ObserverBindingTable<64>;
          Mutation mutation(revision_);
          Revoke(*e);handles_[h&(Capacity-1)]=0;
          return true;
+     }
+     // Caller holds the actual shared CET lease; its exact image is
+     // admitted separately. CET 1.37.1 Override only appends contexts under
+     // the exclusive lock; Clear removes them under that lock and advances
+     // the epoch. The existing profiler patch does not mutate membership.
+     // Thus exact cold member proof plus an unchanged live vector extent,
+     // chain/trampoline/scripting identity and epoch proves membership.
+     template<class ReadPointer>
+     bool SealBefore(BeforeChainIdentity view,ReadPointer&& read)noexcept{
+         if(!view||((view.first|view.last)&7))return false;
+         const auto members=(view.last-view.first)/sizeof(uintptr_t);
+         if(members<2||members>Capacity)return false;
+         std::lock_guard lock(control_);
+         const auto token=epoch_.Current();
+         if(!token||token!=tableEpoch_)return false;
+         std::array<bool,Capacity> seen{};
+         for(auto at=view.first;at<view.last;at+=sizeof(uintptr_t)){
+             auto context=CompiledChainView::ReadBeforeContext(view,at,read);
+             if(!context)return false;
+             const IndividualIdentity id{view.chain,context,ObserverPhase::Before};
+             const auto slot=Index(id);const auto& e=entries_[slot];
+             if(seen[slot]||e.id!=id||!handles_[slot]||e.token.load()!=token)return false;
+             seen[slot]=true;
+         }
+         // Refuse extraneous live bindings, not just equal counts.
+         for(size_t i=0;i<Capacity;++i){
+             const auto& e=entries_[i];
+             if(handles_[i]&&e.token.load()==token&&e.id.chain==view.chain&&
+                e.id.phase==ObserverPhase::Before&&!seen[i])return false;
+         }
+         auto* c=ReserveChain(view.chain,token);if(!c)return false;
+         Mutation mutation(revision_);
+         const auto slot=ChainIndex(view.chain);
+         ClearReady(slot);
+         c->trampoline.store(view.trampoline);c->scripting.store(view.scripting);
+         c->first.store(view.first);c->last.store(view.last);c->members.store(members);
+         PublishReady(slot);
+         return true;
+     }
+     // Portable model of the emitted sealed aggregate guard.
+     bool CanBypassSealed(BeforeChainIdentity view,uint64_t after=0,uint64_t overrides=0,bool gc=false)const noexcept{
+         if(!view||after||overrides||gc)return false;
+         const auto slot=ChainIndex(view.chain);
+         if(!(aggregate_.mask.load(std::memory_order_acquire)&(uint64_t{1}<<slot)))return false;
+         const auto& c=aggregate_.slots[slot];
+         const auto ready=c.ready.load(std::memory_order_acquire);
+         return ready>=2&&c.chain.load()==view.chain&&c.trampoline.load()==view.trampoline&&
+             c.scripting.load()==view.scripting&&c.first.load()==view.first&&c.last.load()==view.last&&
+             ready==(view.last-view.first)/sizeof(uintptr_t)&&epoch_.Matches(c.token.load())&&
+             c.ready.load(std::memory_order_acquire)==ready;
      }
      // Exclusive CET lease, after invalidation and before admitting any
      // new invocation: ordinary release/epoch refresh never writes live IDs.
@@ -413,7 +503,7 @@ using LiveObserverBinding=ObserverBindingTable<64>;
          const auto revision=revision_.load();
          if(revision&1)return false;
          if(epochConsistencyLost_.load()||sleeping_.load()<before)return false;
-         const auto& c=chains_[ChainIndex(chain)];
+         const auto& c=aggregate_.slots[ChainIndex(chain)];
          const auto token=c.token.load();
          const bool exact=c.chain.load()==chain&&c.count.load()==before;
          return exact&&epoch_.Matches(token)&&revision_.load()==revision;

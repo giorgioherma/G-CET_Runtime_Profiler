@@ -39,6 +39,7 @@ struct Arena {
 struct Data {
     DispatchEpoch epoch;
     LiveObserverBinding binding{epoch};
+    LiveIndividualObserverBinding individual{epoch};
 };
 using Run=int(*)(const void*);
 // Executable Windows x64 fixture for the individual loop. The original
@@ -308,7 +309,7 @@ int main(){
         uint8_t empty[]={0xb8,2,0,0,0,0x41,r15?uint8_t{0x5f}:uint8_t{0x5e},0xc3};
         std::memcpy(entry+32,active,sizeof(active));std::memcpy(entry+64,empty,sizeof(empty));
         StacklessGate gate(reinterpret_cast<uintptr_t>(entry+128),r15,d->binding.Guard(),d->epoch,
-            reinterpret_cast<uintptr_t>(entry+32),reinterpret_cast<uintptr_t>(entry+64));
+            reinterpret_cast<uintptr_t>(entry+32),reinterpret_cast<uintptr_t>(entry+64),&d->individual.AggregateGuard());
         Check(gate.Code().size()<GuardArena::GateStride-128,"gate fixture overflow");
         std::memcpy(entry+128,gate.Code().data(),gate.Code().size());
         std::cout<<"Stackless gate "<<(r15?"r15":"r14")<<" bytes="<<gate.Code().size()<<"\n";
@@ -366,6 +367,36 @@ int main(){
     Check(!d->binding.SetDemand(thread,handle,false),"stale transition");
     Check(d->binding.SetDemand(thread,next,false),"new sleep");verify(f,2,"new sleep executes");
     Check(d->binding.Release(thread,next),"release");verify(f,1,"released fallback");
+    // Actual emitted pre-marshalling guards: two independent managed
+    // contexts, exact cold seal, foreign append and original obligations.
+    alignas(8) Chain mixed;
+    std::array<uintptr_t,3> members{0x4000,0x4010,0x4020};
+    const auto first=reinterpret_cast<uintptr_t>(members.data());
+    mixed.Vector(16,first,first+16,first+24);
+    auto view=CompiledChainView::ReadBefore(reinterpret_cast<uintptr_t>(mixed.bytes.data()),mixed.bytes);
+    auto reader=[&](uintptr_t at,uintptr_t& value)noexcept{
+        if(at<first||at>=first+24||(at&7))return false;
+        value=members[(at-first)/8];return true;
+    };
+    auto ha=d->individual.Bind(thread,d->epoch.Current(),{view.chain,members[0],ObserverPhase::Before});
+    Check(ha&&!d->individual.SealBefore(view,reader),"foreign member cannot seal");verify(mixed,1,"foreign stock");
+    auto hb=d->individual.Bind(thread,d->epoch.Current(),{view.chain,members[1],ObserverPhase::Before});
+    Check(hb&&d->individual.SealBefore(view,reader),"exact full mixed membership");
+    Check(d->individual.SetDemand(thread,ha,false),"first mixed sleep");verify(mixed,1,"active neighbor");
+    Check(d->individual.SetDemand(thread,hb,false),"second mixed sleep");verify(mixed,2,"both managed asleep before marshalling");
+    mixed.Vector(16,first,first+24,first+24);verify(mixed,1,"foreign append stock");
+    mixed.Vector(16,first,first+16,first+24);
+    mixed.Vector(48,0x6000,0x6008,0x6010);verify(mixed,1,"mixed After stock");mixed.Vector(48,0,0,0);
+    mixed.Vector(80,0x7000,0x7008,0x7010);verify(mixed,1,"mixed Override stock");mixed.Vector(80,0,0,0);
+    mixed.bytes[113]=std::byte{1};verify(mixed,1,"mixed GC stock");mixed.bytes[113]=std::byte{0};
+    mixed.Word(0,0x9000);verify(mixed,1,"mixed foreign trampoline stock");mixed.Word(0,view.trampoline);
+    mixed.Vector(16,first+8,first+24,first+24);verify(mixed,1,"changed vector storage stock");
+    mixed.Vector(16,first,first+16,first+24);
+    std::thread wakeMixed([&]{Check(d->individual.SetDemand(GetCurrentThreadId(),hb,true),"cross-thread mixed wake");});
+    wakeMixed.join();verify(mixed,1,"completed wake revokes whole bypass");
+    Check(d->individual.SetDemand(thread,hb,false),"mixed sleep");verify(mixed,2,"mixed sleep again");
+    Check(d->individual.Release(thread,ha),"mixed release");verify(mixed,1,"released mixed stock");
+    {DispatchEpoch::Invalidation clear(d->epoch);verify(mixed,1,"mixed Clear stock");}
     d->~Data();
     std::cout<<"Both emitted x64 stackless guards: stock, dormant, wake, foreign, GC, reload PASS\n";
 }

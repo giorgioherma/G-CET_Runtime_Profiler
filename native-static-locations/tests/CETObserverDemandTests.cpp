@@ -119,8 +119,38 @@ static void SameTargetRequests(){
     auto* fresh=requests.Add(10,20,true);
     Check(fresh&&fresh->ticket>oldB&&!requests.Ticket(oldA)&&!requests.Claimed(1000,2000),"Clear removes identities not ticket sequence");
 }
+static void SealedBefore(){
+    DispatchEpoch epoch;LiveIndividualObserverBinding m(epoch);
+    std::array<uintptr_t,3> members{0x4000,0x4010,0x4020};
+    const auto start=reinterpret_cast<uintptr_t>(members.data());
+    BeforeChainIdentity view{0x1000,0x2000,0x3000,start,start+16};
+    auto reader=[&](uintptr_t at,uintptr_t& value)noexcept{
+        if(at<start||at>=start+24||(at&7))return false;
+        value=members[(at-start)/8];return true;
+    };
+    auto ha=m.Bind(1,epoch.Current(),{view.chain,members[0],ObserverPhase::Before});
+    Check(ha&&!m.SealBefore(view,reader),"unmanaged member cannot seal");
+    auto hb=m.Bind(2,epoch.Current(),{view.chain,members[1],ObserverPhase::Before});
+    Check(hb&&m.SealBefore(view,reader),"exact complete Before membership sealed");
+    Check(m.SetDemand(1,ha,false)&&!m.CanBypassSealed(view),"one active member prevents bypass");
+    Check(m.SetDemand(2,hb,false)&&m.CanBypassSealed(view),"all exact members asleep");
+    auto appended=view;appended.last+=8;
+    Check(!m.CanBypassSealed(appended)&&!m.SealBefore(appended,reader),"unknown append remains stock");
+    auto moved=view;moved.trampoline+=8;
+    Check(!m.CanBypassSealed(moved)&&!m.CanBypassSealed(view,1)&&
+          !m.CanBypassSealed(view,0,1)&&!m.CanBypassSealed(view,0,0,true),"identity and obligations retained");
+    std::thread wake([&]{Check(m.SetDemand(3,hb,true),"sealed aggregate cross-thread wake");});wake.join();
+    Check(!m.CanBypassSealed(view)&&m.CanSkip(1,{view.chain,members[0],ObserverPhase::Before}),"wake only one member");
+    Check(m.SetDemand(2,hb,false)&&m.CanBypassSealed(view),"sleep reseals authorization");
+    auto hc=m.Bind(3,epoch.Current(),{view.chain,members[2],ObserverPhase::Before});
+    Check(hc&&m.SealBefore(appended,reader)&&!m.CanBypassSealed(appended),"new exact membership resealed active");
+    Check(m.SetDemand(3,hc,false)&&m.CanBypassSealed(appended)&&!m.CanBypassSealed(view),"all appended members asleep");
+    Check(m.Release(2,hb)&&!m.CanBypassSealed(appended),"release revokes aggregate");
+    epoch.Disable();Check(!m.CanBypassSealed(appended),"Clear revokes seal");
+    m.ResetAfterLockedClear();Check(epoch.CompleteLockedClear()&&!m.CanBypassSealed(appended),"no stale seal after Clear");
+}
 int main(){
-    SameTargetRequests();
+    SameTargetRequests();SealedBefore();
     CrossThreadSole();MultipleSole();ExactBeforeMembership();
     DispatchEpoch epoch;
     constexpr uint64_t owner=17,foreign=18;

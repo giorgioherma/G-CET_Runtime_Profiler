@@ -150,7 +150,7 @@ class GuardArena {
     uint8_t* base_=nullptr;
     DWORD64 tableBase_=0;
 public:
-    static constexpr size_t GateStride=32768,CodeBytes=2*GateStride+4096;
+    static constexpr size_t GateStride=65536,CodeBytes=2*GateStride+4096;
     static constexpr size_t DataBytes=32768,Bytes=CodeBytes+DataBytes;
     static constexpr size_t DiscoveryOffset=CodeBytes+28672;
 private:

@@ -263,7 +263,7 @@ bool PrepareCode(Session& s){
         const uint32_t metadata=Tail+256+static_cast<uint32_t>(i*128);
         GuardRequire(Equal(image+site.guard,site.bytes),"CET guard bytes changed");
         StacklessGate gate(address+island,site.r15,s.arena->Binding().Guard(),s.arena->Epoch(),
-                           base+site.active,base+site.empty);
+                           base+site.active,base+site.empty,&s.arena->Individual().AggregateGuard());
         GuardRequire(gate.Code().size()<GuardArena::GateStride,"observer gate capacity");
         std::memcpy(p+island,gate.Code().data(),gate.Code().size());
         const auto original=Original(base,site.guard,site.start,site.unwind);
@@ -519,8 +519,14 @@ static int32_t BindObserverImpl(uintptr_t expectedParent,uint64_t expectedName,i
         *request={};RefreshDiscovery(*s);Status("bind-lifetime-refused");return 0;
     }
     request->chain=chainAddress;request->context=contextAddress;
-    request->handle=static_cast<int32_t>(handle);RefreshDiscovery(*s);
-    Status(id?"bound-exact-sole-before":"bound-exact-individual-before");return request->handle;
+    request->handle=static_cast<int32_t>(handle);
+    // Still in the exact original shared invocation scope. Seal only when
+    // every actual Before member has an independent individual binding.
+    const bool sealed=!id&&s->arena->Individual().SealBefore(BeforeChain(currentChain),
+        [](uintptr_t address,uintptr_t& value)noexcept{return Read(address,value);});
+    RefreshDiscovery(*s);
+    Status(id?"bound-exact-sole-before":sealed?"bound-exact-individual-before-sealed":"bound-exact-individual-before");
+    return request->handle;
 }
 int32_t BindObserverTarget(uintptr_t parent,uint64_t name)noexcept{return BindObserverImpl(parent,name,0);}
 int32_t BindObserver() noexcept{return BindObserverImpl(0,0,0);}

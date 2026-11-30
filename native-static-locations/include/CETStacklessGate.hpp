@@ -70,7 +70,8 @@ class StacklessGate {
 public:
     template<class State>
     StacklessGate(uintptr_t base,bool r15,const State& state,const DispatchEpoch& epoch,
-                  uintptr_t activeEdge,uintptr_t emptyEdge):base_(base),r15_(r15){
+                  uintptr_t activeEdge,uintptr_t emptyEdge,
+                  const LiveIndividualObserverBinding::AggregateGuardState* aggregate=nullptr):base_(base),r15_(r15){
         static_assert(std::is_standard_layout_v<State>);
         constexpr size_t capacity=State::Capacity;
         static_assert(capacity>=1&&capacity<=64&&(capacity&(capacity-1))==0);
@@ -128,6 +129,57 @@ public:
             self(self,mid,hi);
         };
         tree(tree,0,capacity);
+        if(aggregate){
+            // All failures in the existing sole path may try the exact
+            // sealed aggregate. No-sleepers remains a bounded mask test;
+            // all ordinary stock flags are restored on final fallback.
+            const auto aggregateStart=base_+code_.size();
+            for(auto at:fallback_)Fix(at,aggregateStart);
+            fallback_.clear();
+            using A=LiveIndividualObserverBinding::AggregateGuardState;
+            using C=typename std::remove_cvref_t<decltype(aggregate->slots)>::value_type;
+            static_assert(A::Capacity==64&&std::is_standard_layout_v<C>);
+            const auto amask=reinterpret_cast<uintptr_t>(&aggregate->mask);
+            CmpZero(amask,true);E();
+            Bytes({0x4c,0x89,r15_?uint8_t{0xf8}:uint8_t{0xf0}});
+            Bytes({0x48,0xc1,0xe8,8,0x4c,0x31,r15_?uint8_t{0xf8}:uint8_t{0xf0}});
+            Bytes({0x48,0xc1,0xe8,4,0x83,0xe0,63});
+            Bytes({0x48,0x0f,0xa3,0x05});Rip(amask);Branch(0x83,fallback_);
+            auto aggregateLeaf=[&](size_t slot){
+                const auto at=reinterpret_cast<uintptr_t>(&aggregate->slots[slot]);
+                const auto ready=at+offsetof(C,ready);
+                const auto token=at+offsetof(C,token);
+                CmpZero(ready,true);E();
+                Bytes({0x4c,0x3b,r15_?uint8_t{0x3d}:uint8_t{0x35}});
+                Rip(at+offsetof(C,chain));NE();
+                Epoch(ep,depth,token);
+                Bytes({0x41,0x80,r15_?uint8_t{0x7f}:uint8_t{0x7e},0x71,0});NE();
+                Load(0);CmpState(at+offsetof(C,trampoline));NE();
+                Load(8);CmpState(at+offsetof(C,scripting));NE();
+                Load(24);CmpState(at+offsetof(C,first));NE();
+                Bytes({0x48,0x85,0xc0});E();
+                Load(32);CmpState(at+offsetof(C,last));NE();
+                CmpChain(24);Branch(0x86,fallback_); // last <= first
+                CmpChain(40);Branch(0x87,fallback_); // last > capacity
+                AlignedChainWord(24);AlignedChainWord(32);AlignedChainWord(40);
+                EmptyVector(56,64,72);EmptyVector(88,96,104);
+                Epoch(ep,depth,token);
+                // Exact live positive count versus final atomic all-asleep
+                // authorization. No per-dispatch member scan or lock.
+                Load(32);Bytes({0x49,0x2b,ModRM(),24,0x48,0xc1,0xe8,3});
+                CmpState(ready);NE();
+                Bytes({0x39,0xc0});Branch(0x84,sleep_);
+            };
+            auto aggregateTree=[&](auto&& self,size_t lo,size_t hi)->void{
+                if(hi-lo==1){aggregateLeaf(lo);return;}
+                const auto mid=(lo+hi)/2;
+                Bytes({0x83,0xf8,static_cast<uint8_t>(mid),0x0f,0x83});
+                const auto right=code_.size();Dword(0);
+                self(self,lo,mid);Fix(right,base_+code_.size());
+                self(self,mid,hi);
+            };
+            aggregateTree(aggregateTree,0,A::Capacity);
+        }
         const auto empty=base_+code_.size();
         // No unconditional tail interpreted as a Windows x64 epilogue.
         Bytes({0x39,0xc0});Exit(0x84,emptyEdge);
