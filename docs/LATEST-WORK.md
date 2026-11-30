@@ -167,3 +167,6 @@ Native location production adoption: extend its existing registration-demand gen
 
 
 #2723 (46405676474): executable Lua, deep reuse, native read and evidence jobs green. Build package fixture failed exact total 44 expected / 45 actual; manifest confirmed one FRAMEWORK_SCHEDULER_JOB_DEMAND. Extend authoritative fixture to require exactly one source-proven independent scheduler transform with correct owner file and no new cadence/producer, and actual generated helper cardinality, then include it in the exact total. No weakened assertion or generator change. GCO readiness fix 331ef0c1 committed separately; production pin unchanged. Full validation pending.
+
+
+#2724 (46406100393): four focused contracts green; packaging passed the exact 45-transform total and actual standalone job helper assertions, then failed generic/semantic accounting at CallbackResolverContract.ps1:2395. Root cause: independent job-demand count was included in the legacy infrastructure subtotal feeding semanticTransformCount. Keep its count separate and exclude it from that subtotal, as for other mechanical framework transforms; retain centralDemandTransforms for generation eligibility. Existing exact manifest assertions remain unchanged. No Lua/native behavior change. Replacement CI pending; no experimental GCO pin promotion until verified.

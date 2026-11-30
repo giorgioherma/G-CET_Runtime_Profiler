@@ -193,9 +193,11 @@ public static class PassGeneratorService
             transformManifest, skipped);
         // Native ownership is not conditional on the optional idle-host driver.
         // The combined idle stage may already have completed the same source.
-        if(effectiveRuntime.Native is not null)
-            centralDemandTransforms += ZeroEngineDemandSource.TryStageJobDemandOwnership(
-                ref fixedRuntime,transformManifest,skipped);
+        var jobDemandTransforms = effectiveRuntime.Native is not null
+            ? ZeroEngineDemandSource.TryStageJobDemandOwnership(
+                ref fixedRuntime,transformManifest,skipped)
+            : 0;
+        centralDemandTransforms += jobDemandTransforms;
         var locationDemandTransforms = ZeroEngineDemandSource.TryStageNativeLocationRegistrationDemand(ref fixedRuntime, transformManifest);
         var poseReaderTransforms = ZeroEngineDemandSource.TryStagePose(ref fixedRuntime, transformManifest,
             effectiveRuntime.Native?.HasTypedPoseRead == true,
@@ -230,9 +232,9 @@ public static class PassGeneratorService
         var observerScheduleBindingTransforms=ZeroEngineObserverDemandSource.TryStageScheduleBinding(
             ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,transformManifest);
         centralDemandTransforms += observerDemandTransforms + lazyObserverDemandTransforms + afterObserverDemandTransforms + observerScheduleBindingTransforms;
-        // The pose reader is a mechanical generic transform, not a semantic rule.
-        // It still participates in framework-only generation eligibility.
-        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms - lazyObserverDemandTransforms - afterObserverDemandTransforms - observerScheduleBindingTransforms;
+        // Mechanical framework transforms are generic, not semantic rules.
+        // They still participate in framework-only generation eligibility.
+        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms - lazyObserverDemandTransforms - afterObserverDemandTransforms - observerScheduleBindingTransforms - jobDemandTransforms;
 
         // Direct, source-proven Game.GetPlayer():GetWorldPosition() only:
         // typed native forced-live getter plus original fail-open fallback.
