@@ -209,16 +209,23 @@ public static class PassGeneratorService
             observerDemandTransforms += ZeroEngineObserverDemandSource.TryLegacyStage(
                 modsRoot,ref fixedRuntime,staged,effectiveRuntime.Native?.HasObserverDemand==true,
                 out observerDemandIntegrated);
+        // A compatibility host can own an independent lazy Before router
+        // alongside the legacy notification path. Actual context binding
+        // remains phase/registration-specific and older native ABI fails open.
+        var lazyObserverDemandTransforms=ZeroEngineObserverDemandSource.TryStageLazy(
+            ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,out var lazyDemandIntegrated,
+            transformManifest);
+        observerDemandIntegrated |= lazyDemandIntegrated;
         // The canonical router installs its own independent After hook.
         // This is not contingent on the host's Before/legacy proof.
         var afterObserverDemandTransforms = ZeroEngineObserverDemandSource.TryStageAfter(
             ref fixedRuntime,effectiveRuntime.Native?.HasObserverDemand==true,out var afterDemandIntegrated,
             transformManifest);
         observerDemandIntegrated |= afterDemandIntegrated;
-        centralDemandTransforms += observerDemandTransforms + afterObserverDemandTransforms;
+        centralDemandTransforms += observerDemandTransforms + lazyObserverDemandTransforms + afterObserverDemandTransforms;
         // The pose reader is a mechanical generic transform, not a semantic rule.
         // It still participates in framework-only generation eligibility.
-        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms - afterObserverDemandTransforms;
+        genericInfrastructureTransformCount += centralDemandTransforms - locationDemandTransforms - poseReaderTransforms - frameEmitterTransforms - lifecyclePlayerTransforms - sharedDerivedTransforms - providerSessionTransforms - lazyObserverDemandTransforms - afterObserverDemandTransforms;
 
         // Direct, source-proven Game.GetPlayer():GetWorldPosition() only:
         // typed native forced-live getter plus original fail-open fallback.

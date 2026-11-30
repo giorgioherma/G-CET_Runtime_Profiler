@@ -1893,9 +1893,31 @@ try {
         throw 'Packaged After router lost phase ownership, original registration, demand hooks, or fallback.'
     }
 } finally { $afterArchive.Dispose() }
+$lazyDemandTransforms = @($generatedManifest.transforms | Where-Object {
+    $_.type -eq 'FRAMEWORK_NATIVE_LAZY_BEFORE_OBSERVER_DEMAND'
+})
+# Only hosts actually owning the canonical lazy compatibility bridge
+# receive this transform; the stock direct-router path stays independent.
+$hasLazyOwner = $poseHost -match 'local function __gcetEnsureActionRouter\(phase\)'
+if ($hasLazyOwner -and $lazyDemandTransforms.Count -ne 1) {
+    throw 'Canonical lazy Before router ownership was not integrated.'
+}
+if (!$hasLazyOwner -and $lazyDemandTransforms.Count -ne 0) {
+    throw 'Unexpected lazy Before integration on a different host.'
+}
+foreach ($lazyDemand in $lazyDemandTransforms) {
+    if ([string]$lazyDemand.contract -ne 'GCET_FRAMEWORK_NATIVE_LAZY_BEFORE_OBSERVER_DEMAND_V1' -or
+        [string]$lazyDemand.phase -ne 'before' -or !$lazyDemand.sourceProof -or
+        $lazyDemand.extraCallbacks -or $lazyDemand.callbackOrCadenceChanged -or
+        $lazyDemand.foreignObserverOwnershipChanged -or
+        [regex]::Matches($poseHost,'if type\(__gcetActionRouter\.__gcetObserverEnter\) == "function" then __gcetActionRouter\.__gcetObserverEnter\(\) end').Count -ne 1 -or
+        [regex]::Matches($poseHost,'if type\(__gcetActionRouter\.__gcetOwnBeforeObserver\) == "function" then __gcetActionRouter\.__gcetOwnBeforeObserver\(\) end').Count -ne 1) {
+        throw 'Packaged lazy Before router lost exact entry or registration ownership.'
+    }
+}
 $expectedPassTransforms = $expectedGenericTransforms + $expectedSharedTransforms +
     $nativeReadReuseTransforms.Count + $readCoordinatorTransforms.Count + $poseReaderTransforms.Count +
-    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count
+    $frameDemandTransforms.Count + $providerLifetimeTransforms.Count + $locationDemandTransforms.Count + $afterDemandTransforms.Count + $lazyDemandTransforms.Count
 if ([int]$resolved.pass.TransformCount -ne $expectedPassTransforms) {
     if (Test-Path -LiteralPath $resolved.pass.ManifestPath -PathType Leaf) {
         $failedManifest = Get-Content -LiteralPath $resolved.pass.ManifestPath -Raw | ConvertFrom-Json

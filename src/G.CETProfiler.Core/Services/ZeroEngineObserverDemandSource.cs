@@ -173,6 +173,105 @@ internal static class ZeroEngineObserverDemandSource
         next=candidate;return true;
     }
 
+    // The current compatibility host owns a separate lazy Before router,
+    // even when it also delegates some subscribers to a foreign registry.
+    // Only the exact generated fallback registration is mirrored: never
+    // attach the foreign host's callbacks or infer whole-chain ownership.
+    internal const string LazyEnsureShape = """
+local function __gcetEnsureActionRouter(phase)
+    if __gcetActionRouter == nil then
+        local ok, router = pcall(require, "modules/G-CET/ActionRouter")
+        if not ok or type(router) ~= "table" or type(router.Subscribe) ~= "function" or type(router.Dispatch) ~= "function" then
+            return false
+        end
+        __gcetActionRouter = router
+        if type(router.Init) == "function" then
+            pcall(router.Init, nil, nil, function() return __gcetFrame end)
+        end
+    end
+    if phase ~= "after" and not __gcetActionObserverInstalled then
+        local ok = pcall(function()
+            Observe("PlayerPuppet", "OnAction", function(player, action, consumer)
+                __gcetActionRouter.Dispatch(player, action, consumer)
+            end)
+        end)
+        if not ok then return false end
+        __gcetActionObserverInstalled = true
+    end
+    return true
+end
+""";
+    private const string LazyEntryHook =
+        "if type(__gcetActionRouter.__gcetObserverEnter) == \"function\" then __gcetActionRouter.__gcetObserverEnter() end";
+    private const string LazyOwnHook =
+        "if type(__gcetActionRouter.__gcetOwnBeforeObserver) == \"function\" then __gcetActionRouter.__gcetOwnBeforeObserver() end";
+    internal static bool TryLazyHost(string source,out string next)
+    {
+        next=source;
+        var candidate=source;
+        const string dispatch="__gcetActionRouter.Dispatch(player, action, consumer)";
+        const string installed="__gcetActionObserverInstalled = true";
+        // Normalize only exact adjacent generated fragments in the owning
+        // function; unknown or duplicate hooks are not completion.
+        bool Edit(string anchor,string hook,bool after,bool remove)
+        {
+            var matches=Regex.Matches(candidate,@"(?m)^(?<indent>[ \t]*)"+Regex.Escape(anchor)+@"[ \t]*(?=\r?$)");
+            if(matches.Count!=1)return false;
+            var m=matches[0];var indent=m.Groups["indent"].Value;
+            int pos=after?m.Index+m.Length:m.Index;
+            var part=NL(candidate,after?"\n"+indent+hook:indent+hook+"\n");
+            bool exists=after?candidate.AsSpan(pos).StartsWith(part,StringComparison.Ordinal):
+                pos>=part.Length&&candidate.AsSpan(pos-part.Length,part.Length).SequenceEqual(part.AsSpan());
+            if(remove)
+            {
+                if(exists)candidate=candidate.Remove(after?pos:pos-part.Length,part.Length);
+            }
+            else if(!exists)candidate=candidate.Insert(pos,part);
+            return true;
+        }
+        if(!Edit(dispatch,LazyEntryHook,false,true)||!Edit(installed,LazyOwnHook,true,true))return false;
+        var t=Tokens(candidate);
+        if(ShapeCount(t,LazyEnsureShape)!=1||
+            ShapeCount(t,"local __gcetActionRouter = nil")!=1||
+            ShapeCount(t,"local __gcetActionObserverInstalled = false")!=1||
+            ShapeCount(t,"function __gcetApi.SubscribeAction(config, fn, source)")!=1||
+            ShapeCount(t,"if not __gcetEnsureActionRouter(phase) then error(\"G-CET ActionRouter could not initialize\") end")!=1||
+            ShapeCount(t,"if phase == \"after\" and type(__gcetActionRouter.DispatchAfter) ~= \"function\" then return nil end return __gcetActionRouter.Subscribe(config, fn, source or \"unscoped\") end")!=1||
+            t.Count(x=>x.Value=="__gcetActionRouter")!=6||
+            t.Count(x=>x.Value=="__gcetActionObserverInstalled")!=3||
+            t.Count(x=>x.Value=="__gcetEnsureActionRouter")!=2||
+            t.Count(x=>Value(x)=="modules/G-CET/ActionRouter")!=1||
+            t.Any(x=>x.Value==Own||x.Value==Enter))return false;
+        if(!Edit(dispatch,LazyEntryHook,false,false)||!Edit(installed,LazyOwnHook,true,false))return false;
+        next=candidate;return true;
+    }
+
+    internal static int TryStageLazy(ref FixedZeroEngineBuild framework,bool nativeAvailable,out bool integrated,
+        List<object>? manifest=null)
+    {
+        integrated=false;
+        if(!nativeAvailable||
+            !framework.Files.TryGetValue(ZeroEngineDemandSource.InitPath,out var hb)||
+            !framework.Files.TryGetValue(RouterPath,out var rb)||
+            !framework.Files.TryGetValue(ZeroEngineDemandSource.SchedulerPath,out var sb))return 0;
+        var host=Encoding.UTF8.GetString(hb);var router=Encoding.UTF8.GetString(rb);var scheduler=Encoding.UTF8.GetString(sb);
+        if(!TryLazyHost(host,out var hn)||!TryRouter(router,out var rn)||!TryScheduler(scheduler,out var sn))return 0;
+        var files=framework.Files.ToDictionary(p=>p.Key,p=>p.Value,StringComparer.OrdinalIgnoreCase);
+        files[ZeroEngineDemandSource.InitPath]=Encoding.UTF8.GetBytes(hn);
+        files[RouterPath]=Encoding.UTF8.GetBytes(rn);
+        files[ZeroEngineDemandSource.SchedulerPath]=Encoding.UTF8.GetBytes(sn);
+        framework=framework with{Files=files,FixedInitSha256=Convert.ToHexString(
+            SHA256.HashData(files[ZeroEngineDemandSource.InitPath])).ToLowerInvariant()};
+        integrated=true;
+        if(host==hn&&router==rn&&scheduler==sn)return 0;
+        manifest?.Add(new{type="FRAMEWORK_NATIVE_LAZY_BEFORE_OBSERVER_DEMAND",Owner="0-Engine",
+            file=ZeroEngineDemandSource.InitPath,router=RouterPath,scheduler=ZeroEngineDemandSource.SchedulerPath,
+            contract="GCET_FRAMEWORK_NATIVE_LAZY_BEFORE_OBSERVER_DEMAND_V1",sourceProof=true,
+            phase="before",extraCallbacks=false,callbackOrCadenceChanged=false,
+            foreignObserverOwnershipChanged=false,runtimePerformance="NOT_MEASURED"});
+        return 1;
+    }
+
     // The router owns its After registration itself (lazy, exactly once).
     // No proof of the host's Before registration is needed for this
     // independent lane. Its original subscriber count remains authoritative.

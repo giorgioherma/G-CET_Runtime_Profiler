@@ -1189,6 +1189,62 @@ return Router
             Check(process.ExitCode==0,"generated After router execution: "+scenario);
         }
     }
+    var lazyHost="""
+local __gcetApi = {}
+local __gcetFrame = 0
+local __gcetActionRouter = nil
+local __gcetActionObserverInstalled = false
+Observe("PlayerPuppet","OnAction",function() foreignDelivery() end)
+"""+ "\n"+ZeroEngineObserverDemandSource.LazyEnsureShape+"\n"+"""
+function __gcetApi.SubscribeAction(config, fn, source)
+    local phase = type(config) == "table" and config.phase or "before"
+    if not __gcetEnsureActionRouter(phase) then
+        error("G-CET ActionRouter could not initialize")
+    end
+    if phase == "after" and type(__gcetActionRouter.DispatchAfter) ~= "function" then
+        return nil
+    end
+    return __gcetActionRouter.Subscribe(config, fn, source or "unscoped")
+end
+return __gcetApi
+""";
+    var lazyBuild=ObserverFramework(lazyHost,observerRouter,scheduler);
+    Check(ZeroEngineObserverDemandSource.TryStage(ref lazyBuild,true,out integrated)==0&&!integrated,
+        "mixed host remains excluded from old sole proof");
+    Check(ZeroEngineObserverDemandSource.TryStageLazy(ref lazyBuild,true,out var lazyIntegrated)==1&&lazyIntegrated,
+        "independent lazy Before integration");
+    Check(ZeroEngineObserverDemandSource.TryStageAfter(ref lazyBuild,true,out afterIntegrated)==1&&afterIntegrated,
+        "same canonical router owns both phases");
+    var lazyFiles=lazyBuild.Files.ToDictionary(p=>p.Key,p=>p.Value);
+    Check(ZeroEngineObserverDemandSource.TryStageLazy(ref lazyBuild,true,out lazyIntegrated)==0&&lazyIntegrated&&
+        ZeroEngineObserverDemandSource.TryStageAfter(ref lazyBuild,true,out afterIntegrated)==0&&afterIntegrated&&
+        lazyFiles.All(p=>p.Value.SequenceEqual(lazyBuild.Files[p.Key])),
+        "combined lazy phase repeat");
+    Check(!ZeroEngineObserverDemandSource.TryLazyHost(lazyHost.Replace(
+        "__gcetActionRouter.Dispatch(player, action, consumer)",
+        "foreignDelivery()\n                __gcetActionRouter.Dispatch(player, action, consumer)"),out _),
+        "lazy mixed callback with additional work must refuse");
+    Check(!ZeroEngineObserverDemandSource.TryLazyHost(lazyHost+"\nlocal escaped=__gcetActionRouter",out _),
+        "escaped lazy router must refuse");
+    if(!privateSource)
+    {
+        var lazyDir=Path.Combine(root,"lazy-router");
+        foreach(var pair in lazyFiles)
+        {
+            var dest=Path.Combine(lazyDir,pair.Key);
+            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+            File.WriteAllBytes(dest,pair.Value);
+        }
+        foreach(var scenario in new[]{"complete","missing-native"})
+        {
+            var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+            psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteLazyRouter.lua");
+            psi.ArgumentList.Add(Path.Combine(lazyDir,"0-Engine"));
+            psi.ArgumentList.Add(scenario);
+            using var process=Process.Start(psi)!;process.WaitForExit();
+            Check(process.ExitCode==0,"generated lazy Before router execution: "+scenario);
+        }
+    }
     // Legacy notification path uses the same scheduler and native gate.
     var legacyHost=privateSource?host:File.ReadAllText("tests/ZeroEngineDemandContract/LegacyPlayerActionFixture.lua");
     var legacyEmitter=File.ReadAllText(privateSource?Path.Combine(args[1],"modules","EventEmitter.lua"):
