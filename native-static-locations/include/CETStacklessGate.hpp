@@ -138,7 +138,7 @@ public:
             fallback_.clear();
             using A=LiveIndividualObserverBinding::AggregateGuardState;
             using C=typename std::remove_cvref_t<decltype(aggregate->slots)>::value_type;
-            static_assert(A::Capacity==64&&std::is_standard_layout_v<C>);
+            static_assert(A::BucketCount==64&&std::is_standard_layout_v<C>);
             const auto amask=reinterpret_cast<uintptr_t>(&aggregate->mask);
             CmpZero(amask,true);E();
             Bytes({0x4c,0x89,r15_?uint8_t{0xf8}:uint8_t{0xf0}});
@@ -178,7 +178,7 @@ public:
                 self(self,lo,mid);Fix(right,base_+code_.size());
                 self(self,mid,hi);
             };
-            aggregateTree(aggregateTree,0,A::Capacity);
+            aggregateTree(aggregateTree,0,A::BucketCount);
         }
         const auto empty=base_+code_.size();
         // No unconditional tail interpreted as a Windows x64 epilogue.

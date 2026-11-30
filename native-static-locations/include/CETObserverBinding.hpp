@@ -290,9 +290,9 @@ using LiveObserverBinding=ObserverBindingTable<64>;
          std::atomic<uint64_t> count{0},members{0},ready{0};
      };
      struct AggregateGuardState {
-         static constexpr size_t Capacity=IndividualObserverBindings::AggregateCapacity;
+         static constexpr size_t BucketCount=AggregateCapacity;
          std::atomic<uint64_t> mask{0};
-         std::array<ChainSleep,Capacity> slots{};
+         std::array<ChainSleep,BucketCount> slots{};
      };
  private:
      const DispatchEpoch& epoch_;
