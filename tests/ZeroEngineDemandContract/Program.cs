@@ -5,6 +5,93 @@ static void Check(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
 }
+// Audit the winning, fully composed generation, not capture inventory
+// or the staged overlay alone. Reuse the production exact-length Lua mask.
+// These are source sites, NOT runtime registrations, active lanes or savings.
+if(args.Length==3&&args[0]=="--execution-ownership")
+{
+    var originals=Path.GetFullPath(args[1]);
+    var overlay=Path.GetFullPath(args[2]);
+    Check(Directory.Exists(originals)&&Directory.Exists(overlay),"coverage roots missing");
+    var sourceFiles=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+    var generatedFiles=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+    void Collect(string rootPath,Dictionary<string,string> files)
+    {
+        foreach(var file in Directory.EnumerateFiles(rootPath,"*.lua",SearchOption.AllDirectories))
+            files[Path.GetRelativePath(rootPath,file).Replace('\\','/')]=file;
+    }
+    Collect(originals,sourceFiles);
+    Collect(overlay,generatedFiles);
+    var winning=new Dictionary<string,string>(sourceFiles,StringComparer.OrdinalIgnoreCase);
+    foreach(var pair in generatedFiles)winning[pair.Key]=pair.Value;
+    var patterns=new Dictionary<string,string>{
+        ["schedulerRepeat"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?(?:Schedule|Scheduler)\s*\.\s*(?:EveryFrame|EveryFrames|Every)\s*\(",
+        ["schedulerOneShot"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?(?:Schedule|Scheduler)\s*\.\s*(?:After|NextTick)\s*\(",
+        ["frameRegistry"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?OnFrame\s*\(",
+        ["routerSubscriber"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?SubscribeAction\s*\(",
+        ["beforeObserver"]=@"\b(?:Observe|ObserveBefore)\s*\(",
+        ["afterObserver"]=@"\bObserveAfter\s*\(",
+        ["observerDemandOwner"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?(?:OwnNativeObserver|OwnObserver)\s*\(",
+        ["jobDemandOwner"]=@"\b(?:[A-Za-z_]\w*\s*\.\s*)?OwnDemand\s*\(",
+        ["nativeReadReference"]=@"\bGame\s*\.\s*GCET(?:Read[A-Za-z_]\w*|PlayerVector4(?:Live|Valid)?)\b",
+        ["persistentPlayerReference"]=@"\bGame\s*\.\s*GCETPlayer(?:Subscribe|Unsubscribe)\b",
+        ["nativeLocationAttach"]=@"\b[A-Za-z_]\w*\s*:\s*attach(?:Compiled|PerSite)\s*\(",
+        ["nativeObserverReference"]=@"\bGame\s*\.\s*GCETObserver(?:Prepare\w*|Bind\w*|SetDemand|Release|Retire|Cancel\w*)\b",
+        ["scalarLaneRegistration"]=@"\b__gcetScalarGuards\.Register\(\s*\d+\s*,",
+        ["directGuardSleep"]=@"\b__gcetDirectGuard\.Sleep\s*\("
+    };
+    var regexes=patterns.ToDictionary(pair=>pair.Key,pair=>new System.Text.RegularExpressions.Regex(
+        @"(?<definition>\bfunction\s+)?"+pair.Value,System.Text.RegularExpressions.RegexOptions.CultureInvariant));
+    int CountSites(string code,string key)=>regexes[key].Matches(code).Cast<System.Text.RegularExpressions.Match>()
+        .Count(m=>!m.Groups["definition"].Success);
+    // The test is independent of filenames/mods and rejects comment or
+    // string examples and function definitions as actual call sites.
+    var fixture=NativeSourceLexicalProof.MaskNonCode("""
+-- Mod.Schedule.Every(1, fn)
+local text = "Game.GCETPlayerSubscribe"
+local example = [=[Mod.SubscribeAction(x)]=]
+function Scheduler.Every(a,b,c) end
+local h = Mod.Schedule.Every(1, fn)
+h.OwnDemand(lane)
+Game.GCETPlayerSubscribe(1, 2)
+""");
+    Check(CountSites(fixture,"schedulerRepeat")==1&&CountSites(fixture,"routerSubscriber")==0&&
+        CountSites(fixture,"jobDemandOwner")==1&&CountSites(fixture,"persistentPlayerReference")==1,
+        "execution ownership inventory must distinguish actual code");
+    void Audit(string label,Dictionary<string,string> files,bool details)
+    {
+        var totals=patterns.Keys.ToDictionary(key=>key,key=>0);
+        var owners=patterns.Keys.ToDictionary(key=>key,key=>new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+        var fileCounts=patterns.Keys.ToDictionary(key=>key,key=>0);
+        int colocated=0;
+        foreach(var pair in files.OrderBy(x=>x.Key,StringComparer.OrdinalIgnoreCase))
+        {
+            var code=NativeSourceLexicalProof.MaskNonCode(File.ReadAllText(pair.Value));
+            var values=patterns.Keys.ToDictionary(key=>key,key=>CountSites(code,key));
+            var owner=pair.Key.Split('/')[0];
+            foreach(var key in patterns.Keys)
+            {
+                if(values[key]==0)continue;
+                totals[key]+=values[key];fileCounts[key]++;owners[key].Add(owner);
+            }
+            if(values["schedulerRepeat"]>0&&values["nativeReadReference"]>0)colocated++;
+            // Only source-path/count metadata; never log private source.
+            // An API reference or same-file co-location is not ownership proof.
+            if(details&&(values["jobDemandOwner"]>0||values["persistentPlayerReference"]>0||
+                         values["nativeLocationAttach"]>0||values["observerDemandOwner"]>0||
+                         values["nativeObserverReference"]>0))
+                Console.WriteLine("OWNERSHIP_REVIEW "+pair.Key+" "+
+                    string.Join(" ",values.Where(x=>x.Value>0).Select(x=>$"{x.Key}={x.Value}")));
+        }
+        Console.WriteLine($"EXECUTION_OWNERSHIP {label} luaFiles={files.Count} schedulerAndReadSameFile={colocated} runtimeBinding=NOT_MEASURED");
+        foreach(var key in patterns.Keys)
+            Console.WriteLine($"EXECUTION_OWNERSHIP {label} {key} sites={totals[key]} files={fileCounts[key]} owners={owners[key].Count}");
+    }
+    Audit("stock",sourceFiles,false);
+    Audit("composed",winning,true);
+    Console.WriteLine("EXECUTION_OWNERSHIP inventory complete; aliases/dynamic registration and runtime binding remain unproven; no additional gating inferred.");
+    return;
+}
 var root = Path.Combine(Path.GetTempPath(), "gcet-demand-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try

@@ -535,9 +535,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           # Development-only fixture, not the production runtime pin. Never publish this copy.
-          $run = 45869115647
+          $run = 46376850877
           $meta = (& gh run view $run --repo ${{ github.repository }} --json headSha,status,conclusion | ConvertFrom-Json)
-          if ($LASTEXITCODE -ne 0 -or $meta.headSha -ne 'a3ea6c8abd641f53a401cdbb92eb425ca1c97f5e' -or $meta.status -ne 'completed' -or $meta.conclusion -ne 'success') { throw 'EXPERIMENTAL_NATIVE_PROVENANCE' }
+          if ($LASTEXITCODE -ne 0 -or $meta.headSha -ne '8720c5234a4e347ac237a2684bffba7b7a093cbe' -or $meta.status -ne 'completed' -or $meta.conclusion -ne 'success') { throw 'EXPERIMENTAL_NATIVE_PROVENANCE' }
           $temp = Join-Path $env:RUNNER_TEMP 'gcet-experimental-native'
           $runtime = Join-Path $temp 'resolver'
           New-Item -ItemType Directory -Force -Path $runtime | Out-Null
@@ -546,7 +546,7 @@ jobs:
             gh run download $run --repo ${{ github.repository }} --name gcet-static-native-experimental --dir (Join-Path $temp 'artifact')
             if ($LASTEXITCODE -ne 0) { throw 'EXPERIMENTAL_NATIVE_DOWNLOAD' }
             $dll = Join-Path $temp 'artifact/red4ext/plugins/G-NativeRuntime/G-Engine.dll'
-            $expected = '78325c25e91bd9124c571a98ed516489f840955c8791a9f65b3737b49e20289d'
+            $expected = 'dcac93d1ea1cc06b02d0fcc26a50074301eb8781e4e723080a6494d183ee33d5'
             if ((Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'EXPERIMENTAL_NATIVE_HASH' }
             Remove-Item -LiteralPath (Join-Path $runtime 'runtime/native/GCETStaticLocations.dll')
             Copy-Item $dll (Join-Path $runtime 'runtime/native/G-Engine.dll') -Force
@@ -577,6 +577,9 @@ jobs:
             node tests/ValidateGeneratedLuaInvariants.cjs $overlay
             if ($LASTEXITCODE -ne 0) { throw 'EXPERIMENTAL_LUA_INVARIANTS' }
             Write-Host "Experimental generation: transforms=$($m.transforms.Count), files=$($m.files.Count), ordered pose=$($pose.Count), PSM exact reentrant path (12 reads), unsafe batches=$($psm.Count)"
+            $winningOverlay = Join-Path $overlay 'bin/x64/plugins/cyber_engine_tweaks/mods'
+            dotnet run --project tests/ZeroEngineDemandContract/ZeroEngineDemandContract.csproj -c Release -- --execution-ownership $mods $winningOverlay
+            if ($LASTEXITCODE -ne 0) { throw 'EXECUTION_OWNERSHIP_AUDIT_FAILED' }
             ./tests/OriginalSourceSecondPassContract.ps1 -ResolverExe $exe -OriginalMods $mods -Capture $capture -FirstOverlayRoot $overlay
           } finally {
             Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
