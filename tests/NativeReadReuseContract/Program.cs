@@ -255,6 +255,42 @@ try
                            new List<object>(),bundleHeaders];
     Check((int)workerStage.Invoke(null,bundleRepeat)! ==0 && sameBundle.Count==0,
         "Complete provider worker duplicated during a second pass");
+    // Simulate an installed caller whose generated worker is absent. Repair
+    // just the missing worker in one generation; reject alias escape and
+    // foreign files at the owned path, retain all unrelated author code.
+    var partialRoot=Path.Combine(root,"missing-read-worker");
+    var partialCaller=Path.Combine(partialRoot,"Pristine","init.lua");
+    Directory.CreateDirectory(Path.GetDirectoryName(partialCaller)!);
+    File.WriteAllText(partialCaller,bundledMain,new UTF8Encoding(false));
+    var repairedStages=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+    var repairCounts=new Dictionary<string,int>();
+    var repairRows=new List<object>();
+    var repairSkips=new List<object>();
+    Check((int)workerStage.Invoke(null,[partialRoot,repairedStages,repairCounts,
+          repairRows,repairSkips,bundleHeaders])! ==1 &&
+          repairedStages.Count==1 &&
+          repairedStages.TryGetValue(bundledWorkerRel,out var restoredWorker) &&
+          Encoding.UTF8.GetString(restoredWorker)==bundledWorker &&
+          repairSkips.Count==0 && File.ReadAllText(partialCaller)==bundledMain,
+        "Partial source-owned read worker was not reconstructed independently");
+    Check((int)workerStage.Invoke(null,[partialRoot,repairedStages,repairCounts,
+          new List<object>(),new List<object>(),bundleHeaders])! ==0,
+        "Restored worker duplicated on repeat generation");
+    File.WriteAllText(partialCaller,bundledMain+"\nlocal escaped = __gcetNativeReads\n");
+    Check((int)workerStage.Invoke(null,[partialRoot,
+          new Dictionary<string,byte[]>(),new Dictionary<string,int>(),
+          new List<object>(),new List<object>(),bundleHeaders])! ==0,
+        "Missing worker recovery accepted an escaped alias");
+    File.WriteAllText(partialCaller,bundledMain);
+    var partialWorkerPath=Path.Combine(partialRoot,bundledWorkerRel.Replace('/',Path.DirectorySeparatorChar));
+    Directory.CreateDirectory(Path.GetDirectoryName(partialWorkerPath)!);
+    File.WriteAllText(partialWorkerPath,"-- unrelated author file\nreturn {}\n");
+    Check((int)workerStage.Invoke(null,[partialRoot,
+          new Dictionary<string,byte[]>(),new Dictionary<string,int>(),
+          new List<object>(),new List<object>(),bundleHeaders])! ==0 &&
+          File.ReadAllText(partialWorkerPath)=="-- unrelated author file\nreturn {}\n",
+        "Missing worker recovery overwrote a foreign worker");
+    Console.WriteLine("GCET missing generic read worker repair, no-op repeat, alias/foreign refusal PASS");
     // A source-aware semantic, applied LAST, may add an owned header before
     // the existing generic coordinator marker. This must remain a no-op,
     // not a generation failure. Unreviewed author code before the marker

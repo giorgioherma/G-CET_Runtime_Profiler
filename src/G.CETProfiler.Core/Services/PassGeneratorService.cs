@@ -2325,6 +2325,13 @@ public static class PassGeneratorService
     internal static string[] AnalyzeNativeReadReuse(string modsRoot)
     {
         var staged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+        // Include the actual coordinator stage before ordinary read reuse.
+        // Missing worker-only repairs must be visible to source readiness.
+        GenericReadCoordinatorSource.TryStage(modsRoot,staged,
+            new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase),
+            new List<object>(),new List<object>(),
+            provider => SharedProviderRecipes.TryGetValue(provider,out var recipe)
+                ? BuildSharedProviderHeader(recipe) : Array.Empty<string>());
         NativeReadReuseSource.TryStage(default,modsRoot,staged,
             new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase),
             new List<object>(),new List<object>(),

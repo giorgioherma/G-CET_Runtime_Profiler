@@ -109,9 +109,13 @@ internal static class GenericReadCoordinatorSource
             var encoded=Encoding.UTF8.GetBytes(rewritten);
             if(original.Length>=3&&original[0]==0xef&&original[1]==0xbb&&original[2]==0xbf)
                 encoded=[0xef,0xbb,0xbf,..encoded];
-            staged[rel]=encoded;
+            // A missing-worker repair must not re-emit an unchanged caller.
+            if(!encoded.AsSpan().SequenceEqual(original))
+            {
+                staged[rel]=encoded;
+                counts[rel]=counts.GetValueOrDefault(rel)+occurrences;
+            }
             staged[workerRel]=Encoding.UTF8.GetBytes(worker);
-            counts[rel]=counts.GetValueOrDefault(rel)+occurrences;
             counts[workerRel]=counts.GetValueOrDefault(workerRel)+1;
             transforms.Add(new {type="GENERIC_READ_COORDINATOR",contract=Contract,
                 file=rel,worker=workerRel,sourcePeak=oldLocals,generatedPeak=newLocals,
@@ -259,6 +263,7 @@ internal static class GenericReadCoordinatorSource
             return false;
         }
         var functions=new Dictionary<string,string>(StringComparer.Ordinal);
+        bool restoringMissingWorker=false;
         if(exists)
         {
             // Final source-aware semantics prepend their own source marker
@@ -280,6 +285,37 @@ internal static class GenericReadCoordinatorSource
                 ?NativeReadReuseSource.Decode(pending)
                 :File.Exists(physical)?File.ReadAllText(physical):"";
             worker=Norm(loaded);
+            if(!staged.ContainsKey(workerRel)&&!File.Exists(physical))
+            {
+                // Recover a partial installation only from the exact owned
+                // import and all current, nonescaping zero-argument getter
+                // references. An existing (even empty) foreign worker is
+                // never overwritten. The caller remains authoritative.
+                var import=bridge+"local "+Alias+" = require(\""+module+"\")\n";
+                if(!source.AsSpan(bridgeStart).StartsWith(import,StringComparison.Ordinal))
+                {reason="Missing worker: exact owned import not proven.";return false;}
+                var body=NativeReadReuseSource.MaskNonCode(source[(bridgeStart+import.Length)..]);
+                var uses=Regex.Matches(body,@"\b"+Alias+@"\b");
+                var getters=Regex.Matches(body,@"(?<![A-Za-z0-9_.:])"+Alias+
+                    @"\s*\.\s*(?<getter>Get[A-Za-z0-9_]+)\s*\(\s*\)");
+                if(uses.Count==0||uses.Count!=getters.Count||
+                   Regex.IsMatch(body,@"\b(?:debug|getupvalue|setupvalue|upvaluejoin|getfenv|setfenv|load|loadstring|loadfile|dofile)\b"))
+                {reason="Missing worker: caller getter ownership not proven.";return false;}
+                foreach(var getter in getters.Cast<Match>().Select(m=>m.Groups["getter"].Value)
+                    .Distinct(StringComparer.Ordinal))
+                {
+                    if(!SharedProviderCatalog.ByGetter.TryGetValue(getter,out var provider))
+                    {reason="Missing worker: unknown getter "+getter;return false;}
+                    var block=string.Join("\n",headers(provider.Provider)).TrimEnd('\n','\r');
+                    if(block.Length==0||!TryFindProviderBlock(block,provider.Provider,getter,block,
+                        out var reviewed,out _))
+                    {reason="Missing worker: reviewed fallback unavailable for "+getter;return false;}
+                    functions.Add(getter,reviewed);
+                }
+                restoringMissingWorker=true;
+            }
+            else
+            {
             if(!worker.StartsWith(WorkerMarker+relative+"\n",StringComparison.Ordinal))
             {reason="Existing worker missing or owner changed.";return false;}
             foreach(Match marker in ProviderHeader.Matches(worker))
@@ -298,6 +334,7 @@ internal static class GenericReadCoordinatorSource
             }
             if(functions.Count==0)
             {reason="Existing worker has no recognized G-CET fallbacks.";return false;}
+            }
         }
         else
         {
@@ -363,7 +400,7 @@ internal static class GenericReadCoordinatorSource
             foreach(Match m in funcs.Matches(lex))
                 substitutions.Add((m.Index,m.Length,Alias+"."+m.Value[6..]));
         }
-        if(exists)
+        if(exists&&!restoringMissingWorker)
         {
             // Reconstruct exactly what the previously generated coordinator
             // should contain. An author-edited worker is not disposable.
@@ -384,7 +421,7 @@ internal static class GenericReadCoordinatorSource
                 return false;
             }
         }
-        if(exists && calls.Length==0)return false;
+        if(exists && calls.Length==0&&!restoringMissingWorker)return false;
         var builder=new StringBuilder(source);
         foreach(var patch in substitutions.OrderByDescending(x=>x.Index))
             builder.Remove(patch.Index,patch.Length).Insert(patch.Index,patch.Value);
