@@ -14,6 +14,7 @@
 
 namespace gcet::cet_dispatch {
 static_assert(sizeof(uintptr_t)==8,"official CET target is x64");
+enum class ObserverPhase : uint8_t { Before, After };
 
 struct SoleBeforeIdentity {
     uintptr_t chain=0, trampoline=0, scripting=0, context=0, storage=0;
@@ -54,13 +55,17 @@ public:
     // A mixed Before chain can be identified without guessing which of
     // its contexts is running. Refuse Override/GC obligations; preserve
     // After even when the Before lane is eventually individually skipped.
-    static BeforeChainIdentity ReadBefore(uintptr_t chain,Bytes bytes)noexcept{
+    static BeforeChainIdentity ReadPhase(uintptr_t chain,Bytes bytes,ObserverPhase phase)noexcept{
         if(!chain||(chain&7)||bytes[Empty]!=std::byte{0}||bytes[GC]!=std::byte{0})return {};
         const auto b=Vector(bytes,Before),a=Vector(bytes,After),o=Vector(bytes,Overrides);
-        if(!b.Valid()||!a.Valid()||!o.Valid()||!b.first||b.last<=b.first||o.first!=o.last)return {};
-        BeforeChainIdentity result{chain,ReadWord(bytes,0),ReadWord(bytes,8),b.first,b.last};
+        const auto& selected=phase==ObserverPhase::After?a:b;
+        if(!b.Valid()||!a.Valid()||!o.Valid()||!selected.first||selected.last<=selected.first||o.first!=o.last)return {};
+        BeforeChainIdentity result{chain,ReadWord(bytes,0),ReadWord(bytes,8),selected.first,selected.last};
         if(!result||((result.trampoline|result.scripting)&7))return {};
         return result;
+    }
+    static BeforeChainIdentity ReadBefore(uintptr_t chain,Bytes bytes)noexcept{
+        return ReadPhase(chain,bytes,ObserverPhase::Before);
     }
     template<class ReadPointer>
     static uintptr_t ReadBeforeContext(const BeforeChainIdentity& chain,uintptr_t iterator,
@@ -259,7 +264,6 @@ using LiveObserverBinding=ObserverBindingTable<64>;
  // Generic individual-context mirror. Experimental until the live
  // registration/slot identity and authoritative mutation boundary are proven.
  // No native gameplay predicate, scheduler or per-dispatch subscriber scan.
- enum class ObserverPhase : uint8_t { Before, After };
  struct IndividualIdentity {
      uintptr_t chain=0, context=0;
      ObserverPhase phase=ObserverPhase::Before;

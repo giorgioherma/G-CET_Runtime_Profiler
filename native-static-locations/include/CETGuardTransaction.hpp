@@ -161,8 +161,8 @@ private:
     };
     static_assert(sizeof(NativeData)<=28672,"observer discovery storage overlap");
     NativeData* data_=nullptr;
-    std::array<RUNTIME_FUNCTION,4> functions_{};
-    std::array<cet_dispatch::PersonalityMap,4> maps_{};
+    std::array<RUNTIME_FUNCTION,5> functions_{};
+    std::array<cet_dispatch::PersonalityMap,5> maps_{};
     size_t count_=0;
     bool registered_=false, uncertain_=false;
 public:
@@ -188,8 +188,9 @@ public:
     bool MustRetain()const noexcept{return registered_||uncertain_;}
     cet_dispatch::PersonalityMap& Map(size_t i)noexcept{return maps_[i];}
     const auto& Maps()const noexcept{return maps_;}
-    bool Seal(const std::array<RUNTIME_FUNCTION,4>& functions,size_t count)noexcept{
-        if(!base_||registered_||uncertain_||!count||count>functions_.size())return false;
+    template<size_t N>
+    bool Seal(const std::array<RUNTIME_FUNCTION,N>& functions,size_t count)noexcept{
+        if(!base_||registered_||uncertain_||!count||count>N||count>functions_.size())return false;
         const auto address=reinterpret_cast<DWORD64>(base_);
         if(address<tableBase_||address-tableBase_>UINT32_MAX-CodeBytes)return false;
         const auto offset=static_cast<DWORD>(address-tableBase_);
@@ -200,7 +201,8 @@ public:
                f.EndAddress>offset+CodeBytes||f.UnwindData<offset||f.UnwindData>=offset+CodeBytes)return false;
             previous=f.EndAddress;
         }
-        functions_=functions;count_=count;
+        for(size_t i=0;i<count;++i)functions_[i]=functions[i];
+        count_=count;
         DWORD old=0;
         if(!VirtualProtect(base_,CodeBytes,PAGE_EXECUTE_READ,&old)||
            !FlushInstructionCache(GetCurrentProcess(),base_,CodeBytes))return false;

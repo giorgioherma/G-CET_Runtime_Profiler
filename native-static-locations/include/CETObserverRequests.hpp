@@ -16,7 +16,7 @@ public:
         uint64_t name=0;
         int32_t handle=0,ticket=0;
         uintptr_t chain=0,context=0;
-        bool poisoned=false;
+        bool poisoned=false,after=false;
         bool Pending()const noexcept{return parent&&!handle&&!poisoned;}
     };
 private:
@@ -36,11 +36,11 @@ public:
         for(auto& r:entries_)if(r.ticket==ticket&&!r.poisoned)return &r;
         return nullptr;
     }
-    Request* Add(uintptr_t parent,uint64_t name,bool ticketed)noexcept{
-        if(!parent||!name||(!ticketed&&Legacy(parent,name)))return nullptr;
+    Request* Add(uintptr_t parent,uint64_t name,bool ticketed,bool after=false)noexcept{
+        if(!parent||!name||(!ticketed&&(after||Legacy(parent,name))))return nullptr;
         if(ticketed&&next_==std::numeric_limits<int32_t>::max())return nullptr;
         for(auto& r:entries_)if(!r.parent){
-            r={parent,name,0,ticketed?++next_:0};return &r;
+            r={parent,name,0,ticketed?++next_:0};r.after=after;return &r;
         }
         return nullptr;
     }

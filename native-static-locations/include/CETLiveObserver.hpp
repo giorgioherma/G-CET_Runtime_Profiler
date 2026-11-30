@@ -5,6 +5,7 @@ namespace gcet::cet_dispatch {
 // No configuration switch and no per-frame native scheduler.
 bool PrepareObserver(uintptr_t parent,uint64_t fullName) noexcept;
 int32_t PrepareObserverLane(uintptr_t parent,uint64_t fullName) noexcept;
+int32_t PrepareObserverAfterLane(uintptr_t parent,uint64_t fullName) noexcept;
 int32_t BindObserverLane(int32_t ticket) noexcept;
 bool CancelObserverLane(int32_t ticket) noexcept;
 int32_t BindObserver() noexcept;

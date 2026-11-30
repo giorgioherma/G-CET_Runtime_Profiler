@@ -101,11 +101,11 @@ static void ExactBeforeMembership(){
 static void SameTargetRequests(){
     ObserverRequests<4> requests;
     auto* a=requests.Add(10,20,true);
-    auto* b=requests.Add(10,20,true);
+    auto* b=requests.Add(10,20,true,true);
     auto* legacy=requests.Add(10,20,false);
-    Check(a&&b&&legacy&&a->ticket>0&&b->ticket>a->ticket,"independent requests within one target");
+    Check(a&&b&&legacy&&a->ticket>0&&b->ticket>a->ticket&&!a->after&&b->after,"independent phase requests within one target");
     const auto oldA=a->ticket,oldB=b->ticket;
-    Check(!requests.Add(10,20,false)&&requests.Legacy(10,20)==legacy,"legacy target remains unique");
+    Check(!requests.Add(10,20,false)&&!requests.Add(10,20,false,true)&&requests.Legacy(10,20)==legacy,"legacy target remains unique and Before only");
     Check(requests.Ticket(oldA)==a&&requests.Ticket(oldB)==b&&requests.PendingTarget(10,20),"ticket-scoped lookup");
     a->handle=100;a->chain=1000;a->context=2000;
     Check(requests.Claimed(1000,2000)==a&&!requests.Claimed(1000,2016),"exact duplicate recognition");

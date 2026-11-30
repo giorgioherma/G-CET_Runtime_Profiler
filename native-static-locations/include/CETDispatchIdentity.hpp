@@ -77,6 +77,17 @@ inline constexpr BeforeInvocationFrame OfficialBeforeFrame{
 inline constexpr BeforeInvocationFrame PinnedProfilerBeforeFrame{
     0x1147e0,0x11545a,0x6ce410,0x58,{0x114909,0x11494a}
 };
+// Actual After invocation returns independently verified in dispatch #44.
+inline constexpr BeforeInvocationFrame OfficialAfterFrame{
+    0x1092d0,0x109fab,0x675380,0x68,{0x109bf3,0x109cd2}
+};
+inline constexpr BeforeInvocationFrame PinnedProfilerAfterFrame{
+    0x1147e0,0x11545a,0x6ce410,0x58,{0x1150bf,0x115162}
+};
+inline constexpr const BeforeInvocationFrame* AfterFrame(ImageKind kind)noexcept{
+    return kind==ImageKind::Official?&OfficialAfterFrame:
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerAfterFrame:nullptr;
+}
 inline constexpr const BeforeInvocationFrame* BeforeFrame(ImageKind kind)noexcept{
     return kind==ImageKind::Official?&OfficialBeforeFrame:
            kind==ImageKind::PinnedProfiler104?&PinnedProfilerBeforeFrame:nullptr;
@@ -93,6 +104,16 @@ inline constexpr IndividualBeforeSite OfficialIndividualBefore{
 inline constexpr IndividualBeforeSite PinnedProfilerIndividualBefore{
     0x1148e0,0x1148e5,0x114a96,0xa36f0,5,{0xe8,0x0b,0xee,0xf8,0xff,0}
 };
+inline constexpr IndividualBeforeSite OfficialIndividualAfter{
+    0x109b70,0x109b76,0x109e1a,0,6,{0x48,0x8b,0x3e,0x8b,0x47,0x10}
+};
+inline constexpr IndividualBeforeSite PinnedProfilerIndividualAfter{
+    0x115090,0x115095,0x1152a5,0xa36f0,5,{0xe8,0x5b,0xe6,0xf8,0xff,0}
+};
+inline constexpr const IndividualBeforeSite* IndividualAfter(ImageKind kind)noexcept{
+    return kind==ImageKind::Official?&OfficialIndividualAfter:
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerIndividualAfter:nullptr;
+}
 inline constexpr const IndividualBeforeSite* IndividualBefore(ImageKind kind)noexcept{
     return kind==ImageKind::Official?&OfficialIndividualBefore:
            kind==ImageKind::PinnedProfiler104?&PinnedProfilerIndividualBefore:nullptr;

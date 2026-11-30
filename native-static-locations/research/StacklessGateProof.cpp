@@ -266,22 +266,22 @@ void ColdInvocationFrame(){
     VirtualFree(p,0,MEM_RELEASE);
     std::cout<<"Cold real Windows unwind: exact iterator, chain, invocation and frame refusal PASS\n";
 }
-void SixSiteTransaction(){
+void ObserverSiteTransaction(){
     auto* p=static_cast<uint8_t*>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Check(p!=nullptr,"six-site transaction arena");
-    std::array<GuardEdit,6> edits{};
+    std::array<GuardEdit,7> edits{};
     for(size_t i=0;i<edits.size();++i){
         auto& edit=edits[i];
         edit.address=p+32*i;
         edit.stock={0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90,0x90};
-        edit.length=i<2?11:i==5?6:5;
+        edit.length=i<2?11:i>=5?6:5;
         edit.installed=Redirect(reinterpret_cast<uintptr_t>(edit.address),reinterpret_cast<uintptr_t>(p+512));
         std::memcpy(edit.address,edit.stock.data(),edit.stock.size());
     }
     p[512]=0xc3;
     DWORD old=0;Check(VirtualProtect(p,4096,PAGE_EXECUTE_READ,&old)!=0,"six-site RX");
     SRWLOCK owner=SRWLOCK_INIT;
-    GuardTransaction<6> tx(&owner,p,MEM_PRIVATE,edits);
+    GuardTransaction<7> tx(&owner,p,MEM_PRIVATE,edits);
     auto all=[&](bool installed){
         for(const auto& edit:edits)
             if(std::memcmp(edit.address,(installed?edit.installed:edit.stock).data(),edit.length)!=0)return false;
@@ -291,15 +291,17 @@ void SixSiteTransaction(){
         ExistingMutexLease lease(&owner);
         Check(static_cast<bool>(lease),"six-site existing CET-shaped lease");
         Check(tx.Change(lease,true,5)==GuardResult::RolledBack&&all(false),"sixth-site attach rollback restores prior five");
-        Check(tx.Change(lease,true)==GuardResult::Success&&all(true),"six-site install");
+        Check(tx.Change(lease,true,6)==GuardResult::RolledBack&&all(false),"seventh-site attach rollback restores prior six");
+        Check(tx.Change(lease,true)==GuardResult::Success&&all(true),"seven-site install");
         Check(tx.Change(lease,false,5)==GuardResult::RolledBack&&all(true),"sixth-site restore rollback retains complete transaction");
-        Check(tx.Change(lease,false)==GuardResult::Success&&all(false)&&!tx.MustRetain(),"six-site exact restoration");
+        Check(tx.Change(lease,false,6)==GuardResult::RolledBack&&all(true),"seventh-site restore rollback retains complete transaction");
+        Check(tx.Change(lease,false)==GuardResult::Success&&all(false)&&!tx.MustRetain(),"seven-site exact restoration");
     }
     VirtualFree(p,0,MEM_RELEASE);
-    std::cout<<"Six-site original-owner transaction rollback and exact restoration PASS\\n";
+    std::cout<<"Seven-site original-owner transaction rollback and exact restoration PASS\\n";
 }
 int main(){
-    SixSiteTransaction();
+    ObserverSiteTransaction();
     ColdInvocationFrame();
     IndividualLoop();
     IndividualLoop(ObserverPhase::After);

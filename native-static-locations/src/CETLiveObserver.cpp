@@ -40,7 +40,7 @@ struct Session {
     ExecuteFn execute=nullptr;
     std::unique_ptr<GuardArena> arena;
     Discovery* discovery=nullptr;
-    std::unique_ptr<GuardTransaction<6>> patches;
+    std::unique_ptr<GuardTransaction<7>> patches;
     std::atomic<unsigned> scopes{0},handlers{0};
     std::atomic<bool> retiring{false};
 };
@@ -91,10 +91,10 @@ void RefreshDiscovery(Session& s)noexcept{
     s.discovery->names.store(mask,std::memory_order_release);
     s.discovery->armed.store(mask?1:0,std::memory_order_release);
 }
-bool AddRequest(Session& s,uintptr_t parent,uint64_t name,bool ticketed,int32_t& ticket)noexcept{
+bool AddRequest(Session& s,uintptr_t parent,uint64_t name,bool ticketed,int32_t& ticket,bool after)noexcept{
     std::lock_guard lock(s.requestsLock);
     if(s.retiring||closed||!s.arena->Epoch().Current())return false;
-    auto* r=s.requests.Add(parent,name,ticketed);
+    auto* r=s.requests.Add(parent,name,ticketed,after);
     if(!r)return false;
     ticket=r->ticket;RefreshDiscovery(s);return true;
 }
@@ -104,29 +104,30 @@ SoleBeforeIdentity Chain(const void* chain)noexcept {
     return CompiledChainView::Read(reinterpret_cast<uintptr_t>(chain),bytes,
                                   [](uintptr_t at,uintptr_t& out)noexcept{return Read(at,out);});
 }
-BeforeChainIdentity BeforeChain(const void* chain)noexcept{
+BeforeChainIdentity ObserverChain(const void* chain,ObserverPhase phase=ObserverPhase::Before)noexcept{
     std::array<std::byte,CompiledChainView::Size> bytes{};
     if(!Read(reinterpret_cast<uintptr_t>(chain),bytes))return {};
-    return CompiledChainView::ReadBefore(reinterpret_cast<uintptr_t>(chain),bytes);
+    return CompiledChainView::ReadPhase(reinterpret_cast<uintptr_t>(chain),bytes,phase);
 }
 // Cold exact mixed-context discovery. Unknown/JIT frames or a foreign
 // invocation refuse; never guess a Context from target or vector count.
-uintptr_t ResolveMixedBefore(Session& s,const void* chain,uintptr_t expectedParent,uint64_t expectedName,
-                             uintptr_t& parent,uint64_t& name)noexcept{
-    const auto view=BeforeChain(chain);
+uintptr_t ResolveMixedObserver(Session& s,const void* chain,uintptr_t expectedParent,uint64_t expectedName,
+                             uintptr_t& parent,uint64_t& name,ObserverPhase phase)noexcept{
+    const bool after=phase==ObserverPhase::After;
+    const auto view=ObserverChain(chain,phase);
     if(!Target(s,view,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
-        Status("mixed-before-target-refused");return 0;
+        Status(after?"mixed-after-target-refused":"mixed-before-target-refused");return 0;
     }
-    const auto* frame=BeforeFrame(s.layout->kind);
-    if(!frame){Status("mixed-before-frame-layout-refused");return 0;}
+    const auto* frame=after?AfterFrame(s.layout->kind):BeforeFrame(s.layout->kind);
+    if(!frame){Status(after?"mixed-after-frame-layout-refused":"mixed-before-frame-layout-refused");return 0;}
     const auto found=CaptureBeforeInvocation(reinterpret_cast<uintptr_t>(s.cet.h),*frame,view.chain);
     if(found.status!=BeforeFrameStatus::Found){
-        std::snprintf(observerStatus,sizeof(observerStatus),"mixed-before-frame-refused code=%u",
-                      static_cast<unsigned>(found.status));return 0;
+        std::snprintf(observerStatus,sizeof(observerStatus),"mixed-%s-frame-refused code=%u",
+                      after?"after":"before",static_cast<unsigned>(found.status));return 0;
     }
     const auto context=CompiledChainView::ReadBeforeContext(view,found.iterator,
         [](uintptr_t address,uintptr_t& value)noexcept{return Read(address,value);});
-    if(!context)Status("mixed-before-iterator-refused");
+    if(!context)Status(after?"mixed-after-iterator-refused":"mixed-before-iterator-refused");
     return context;
 }
 bool SetBindingDemand(Session& s,uint64_t h,bool active)noexcept{
@@ -158,13 +159,14 @@ bool ExecuteScope(const void* chain,void* lock,void* context,void* args,void* re
     // or logging in ordinary OnAction dispatch.
     const auto id=Chain(chain);
     uintptr_t parent=0;uint64_t name=0;
-    if(!(id?Target(*s,id,parent,name):Target(*s,BeforeChain(chain),parent,name))){
+    if(!(id?Target(*s,id,parent,name):
+         (Target(*s,ObserverChain(chain),parent,name)||Target(*s,ObserverChain(chain,ObserverPhase::After),parent,name)))){
         discoveryStatus="target RTTI or scripting identity mismatch";
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
     }
     if(!PendingTarget(*s,parent,name))
         return original(chain,lock,context,args,result,out,stack,frame,code,parameter);
-    discoveryStatus=id?"exact sole Before scope entered":"mixed Before cold discovery scope entered";
+    discoveryStatus=id?"exact sole Before scope entered":"individual observer cold discovery scope entered";
     const void* previous=currentChain;
     s->scopes.fetch_add(1,std::memory_order_acq_rel);
     currentChain=chain;
@@ -250,8 +252,8 @@ bool PrepareCode(Session& s){
     s.arena=NearArena(base,layout.imageSize);if(!s.arena)return false;
     auto* p=s.arena->Base();const auto address=reinterpret_cast<uintptr_t>(p);
     s.discovery=new(p+GuardArena::DiscoveryOffset) Discovery;
-    std::array<RUNTIME_FUNCTION,4> functions{};
-    std::array<GuardEdit,6> edits{};
+    std::array<RUNTIME_FUNCTION,5> functions{};
+    std::array<GuardEdit,7> edits{};
     constexpr uint32_t Tail=2*GuardArena::GateStride;
     constexpr uint32_t BridgeThunk=Tail+1280,CallThunk=Tail+1024,ClearIsland=Tail,ClearInfo=Tail+768;
     AbsoluteTail(p+BridgeThunk,reinterpret_cast<uintptr_t>(&Bridge));
@@ -312,43 +314,47 @@ bool PrepareCode(Session& s){
     // Extend the same CET-exclusive transaction. The actual individual
     // Before loop has its own original completed frame, not a dispatcher
     // frame or a profiler-owned execution bridge.
-    const auto* individual=IndividualBefore(layout.kind);
-    const auto* invocation=BeforeFrame(layout.kind);
-    GuardRequire(individual&&invocation,"individual Before layout unavailable");
-    constexpr uint32_t IndividualCode=Tail+1536,IndividualInfo=Tail+896;
-    GuardRequire(std::memcmp(image+individual->guard,individual->stock.data(),individual->length)==0,
-                 "individual Before stock bytes changed");
-    StacklessGate mixed(address+IndividualCode,s.arena->Individual(),s.arena->Epoch(),
-        base+individual->active,base+individual->next,static_cast<uint8_t>(invocation->chainStackOffset),
-        individual->getter?base+individual->getter:0);
-    GuardRequire(mixed.Code().size()<GuardArena::CodeBytes-IndividualCode,"individual gate capacity");
-    std::memcpy(p+IndividualCode,mixed.Code().data(),mixed.Code().size());
-    auto originalMixed=Original(base,individual->guard,invocation->start,invocation->unwind);
-    GuardRequire(originalMixed.EndAddress==invocation->end,"ExecuteChain frame extent changed");
-    auto mixedCompleted=Completed(base,originalMixed,individual->guard,
-        RVA(base,address+BridgeThunk),layout.personality);
-    GuardRequire(mixedCompleted.size()<128,"individual completed frame capacity");
-    std::memcpy(p+IndividualInfo,mixedCompleted.data(),mixedCompleted.size());
-    functions[3]={RVA(base,address+IndividualCode),RVA(base,address+IndividualCode+mixed.Code().size()),
-                  RVA(base,address+IndividualInfo)};
-    auto& mixedMap=s.arena->Map(3);
-    const auto* mixedInfo=reinterpret_cast<const uint8_t*>(base+originalMixed.UnwindData);
-    const size_t mixedEnd=4+2*((mixedInfo[2]+1)&~1u);
-    mixedMap.imageBase=base;mixedMap.original=originalMixed;mixedMap.island=functions[3];
-    mixedMap.originalPc=base+individual->guard;
-    mixedMap.originalHandler=reinterpret_cast<PEXCEPTION_ROUTINE>(base+layout.personality);
-    mixedMap.originalHandlerData=const_cast<uint8_t*>(mixedInfo+mixedEnd+4);
-    if(individual->getter){
-        GuardRequire(mixed.RelocatedReturn()!=0,"profiler getter return unavailable");
-        mixedMap.mode=ControlPcMode::GuardWithRelocatedReturn;
-        mixedMap.islandReturn=mixed.RelocatedReturn();
-        mixedMap.originalReturn=base+individual->active;
-    }
-    edits[5].address=image+individual->guard;edits[5].length=individual->length;
-    std::memcpy(edits[5].stock.data(),individual->stock.data(),individual->length);
-    edits[5].installed=Redirect(base+individual->guard,address+IndividualCode);
-    s.patches=std::make_unique<GuardTransaction<6>>(s.mutex,s.cet.h,MEM_IMAGE,edits);
-    return s.arena->Seal(functions,4);
+    auto attachIndividual=[&](ObserverPhase phase,uint32_t IndividualCode,uint32_t IndividualInfo,size_t mapIndex,size_t editIndex){
+        const bool after=phase==ObserverPhase::After;
+        const auto* individual=after?IndividualAfter(layout.kind):IndividualBefore(layout.kind);
+        const auto* invocation=after?AfterFrame(layout.kind):BeforeFrame(layout.kind);
+        GuardRequire(individual&&invocation,"individual observer layout unavailable");
+        GuardRequire(std::memcmp(image+individual->guard,individual->stock.data(),individual->length)==0,
+                     "individual observer stock bytes changed");
+        StacklessGate mixed(address+IndividualCode,s.arena->Individual(),s.arena->Epoch(),
+            base+individual->active,base+individual->next,static_cast<uint8_t>(invocation->chainStackOffset),
+            individual->getter?base+individual->getter:0,phase);
+        GuardRequire(mixed.Code().size()<768,"individual gate capacity");
+        std::memcpy(p+IndividualCode,mixed.Code().data(),mixed.Code().size());
+        auto originalMixed=Original(base,individual->guard,invocation->start,invocation->unwind);
+        GuardRequire(originalMixed.EndAddress==invocation->end,"ExecuteChain frame extent changed");
+        auto mixedCompleted=Completed(base,originalMixed,individual->guard,
+            RVA(base,address+BridgeThunk),layout.personality);
+        GuardRequire(mixedCompleted.size()<128,"individual completed frame capacity");
+        std::memcpy(p+IndividualInfo,mixedCompleted.data(),mixedCompleted.size());
+        functions[mapIndex]={RVA(base,address+IndividualCode),RVA(base,address+IndividualCode+mixed.Code().size()),
+                      RVA(base,address+IndividualInfo)};
+        auto& mixedMap=s.arena->Map(mapIndex);
+        const auto* mixedInfo=reinterpret_cast<const uint8_t*>(base+originalMixed.UnwindData);
+        const size_t mixedEnd=4+2*((mixedInfo[2]+1)&~1u);
+        mixedMap.imageBase=base;mixedMap.original=originalMixed;mixedMap.island=functions[mapIndex];
+        mixedMap.originalPc=base+individual->guard;
+        mixedMap.originalHandler=reinterpret_cast<PEXCEPTION_ROUTINE>(base+layout.personality);
+        mixedMap.originalHandlerData=const_cast<uint8_t*>(mixedInfo+mixedEnd+4);
+        if(individual->getter){
+            GuardRequire(mixed.RelocatedReturn()!=0,"profiler getter return unavailable");
+            mixedMap.mode=ControlPcMode::GuardWithRelocatedReturn;
+            mixedMap.islandReturn=mixed.RelocatedReturn();
+            mixedMap.originalReturn=base+individual->active;
+        }
+        edits[editIndex].address=image+individual->guard;edits[editIndex].length=individual->length;
+        std::memcpy(edits[editIndex].stock.data(),individual->stock.data(),individual->length);
+        edits[editIndex].installed=Redirect(base+individual->guard,address+IndividualCode);
+    };
+    attachIndividual(ObserverPhase::Before,Tail+1536,Tail+896,3,5);
+    attachIndividual(ObserverPhase::After,Tail+2304,Tail+1152,4,6);
+    s.patches=std::make_unique<GuardTransaction<7>>(s.mutex,s.cet.h,MEM_IMAGE,edits);
+    return s.arena->Seal(functions,5);
 }
 void Disable(Session& s)noexcept {
     s.retiring.store(true,std::memory_order_release);
@@ -363,7 +369,7 @@ void RetainOnUncertain(std::unique_ptr<Session>& s)noexcept {
 }
 }
 
-static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed,int32_t& ticket) noexcept {
+static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed,int32_t& ticket,bool after=false) noexcept {
     discoveryStatus="no eligible ExecuteChain entry";
     if(!parent||!fullName)return Refuse("invalid-target");
     if(closed.load(std::memory_order_acquire))return Refuse("already-retired");
@@ -384,7 +390,7 @@ static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed
             s->requests.ResetAfterLockedClear();
             if(!s->arena->Epoch().CompleteLockedClear())return Refuse("clear-epoch-refused");
         }
-        if(!AddRequest(*s,parent,fullName,ticketed,ticket))return Refuse("target-already-owned-or-capacity");
+        if(!AddRequest(*s,parent,fullName,ticketed,ticket,after))return Refuse("target-already-owned-or-capacity");
         if(closed.load(std::memory_order_acquire)){Disable(*s);return Refuse("retired-during-rearm");}
         Status("existing-session-target-accepted");return true;
     }
@@ -433,7 +439,7 @@ static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed
         if(result==GuardResult::Success){
             auto* stable=s.release();
             session.store(stable,std::memory_order_release);
-            if(!AddRequest(*stable,parent,fullName,ticketed,ticket)){
+            if(!AddRequest(*stable,parent,fullName,ticketed,ticket,after)){
                 Disable(*stable);closed.store(true,std::memory_order_release);
                 return Refuse("initial-target-refused");
             }
@@ -463,6 +469,9 @@ bool PrepareObserver(uintptr_t parent,uint64_t fullName)noexcept{
 int32_t PrepareObserverLane(uintptr_t parent,uint64_t fullName)noexcept{
     int32_t ticket=0;return PrepareObserverImpl(parent,fullName,true,ticket)?ticket:0;
 }
+int32_t PrepareObserverAfterLane(uintptr_t parent,uint64_t fullName)noexcept{
+    int32_t ticket=0;return PrepareObserverImpl(parent,fullName,true,ticket,true)?ticket:0;
+}
 const char* ObserverLastStatus() noexcept {return observerStatus;}
 // Legacy no-argument Bind remains available to the installed #119 Lua
 // lane. Multi-lane generated hosts pass their own exact RTTI target, so
@@ -473,22 +482,25 @@ static int32_t BindObserverImpl(uintptr_t expectedParent,uint64_t expectedName,i
     if(!currentChain||!s->discovery->armed.load(std::memory_order_acquire)){
         Status(discoveryStatus);return 0;
     }
-    const auto id=Chain(currentChain);
+    std::lock_guard requests(s->requestsLock);
+    auto* ticketRequest=ticket?s->requests.Ticket(ticket):nullptr;
+    if(ticket&&(!ticketRequest||!ticketRequest->Pending())){Status("bind-ticket-not-pending");return 0;}
+    const auto phase=ticketRequest&&ticketRequest->after?ObserverPhase::After:ObserverPhase::Before;
+    const auto id=phase==ObserverPhase::Before?Chain(currentChain):SoleBeforeIdentity{};
     uintptr_t parent=0,context=0;uint64_t name=0;
     if(id){
         if(!Target(*s,id,parent,name)||(expectedParent&&(parent!=expectedParent||name!=expectedName))){
             Status("bind-current-chain-identity-refused");return 0;
         }
     }else{
-        context=ResolveMixedBefore(*s,currentChain,expectedParent,expectedName,parent,name);
+        context=ResolveMixedObserver(*s,currentChain,expectedParent,expectedName,parent,name,phase);
         if(!context)return 0;
     }
-    std::lock_guard requests(s->requestsLock);
     if(!expectedParent&&!ticket){
         size_t pending=0;for(const auto& r:s->requests)if(r.Pending()&&!r.ticket)++pending;
         if(pending!=1){Status("legacy-bind-ambiguous");return 0;}
     }
-    auto* request=ticket?s->requests.Ticket(ticket):s->requests.Legacy(parent,name);
+    auto* request=ticket?ticketRequest:s->requests.Legacy(parent,name);
     auto& epoch=s->arena->Epoch();
     if(!request||!request->Pending()||request->parent!=parent||request->name!=name||!epoch.Current()||s->retiring||closed){
         Status("bind-target-not-pending");return 0;
@@ -503,7 +515,7 @@ static int32_t BindObserverImpl(uintptr_t expectedParent,uint64_t expectedName,i
     const auto token=epoch.Current();
     const auto internal=id?s->arena->Binding().Bind(GetCurrentThreadId(),token,id):
         s->arena->Individual().Bind(GetCurrentThreadId(),token,
-            {reinterpret_cast<uintptr_t>(currentChain),context,ObserverPhase::Before});
+            {reinterpret_cast<uintptr_t>(currentChain),context,phase});
     if(!internal||internal>=IndividualHandleBit){
         // Preserve the positive Int32 ABI, with disjoint, never-reused
         // sole/individual handle domains. Overflow cannot alias a lane.
@@ -522,10 +534,11 @@ static int32_t BindObserverImpl(uintptr_t expectedParent,uint64_t expectedName,i
     request->handle=static_cast<int32_t>(handle);
     // Still in the exact original shared invocation scope. Seal only when
     // every actual Before member has an independent individual binding.
-    const bool sealed=!id&&s->arena->Individual().SealBefore(BeforeChain(currentChain),
+    const bool sealed=phase==ObserverPhase::Before&&!id&&s->arena->Individual().SealBefore(ObserverChain(currentChain),
         [](uintptr_t address,uintptr_t& value)noexcept{return Read(address,value);});
     RefreshDiscovery(*s);
-    Status(id?"bound-exact-sole-before":sealed?"bound-exact-individual-before-sealed":"bound-exact-individual-before");
+    Status(phase==ObserverPhase::After?"bound-exact-individual-after":id?"bound-exact-sole-before":
+           sealed?"bound-exact-individual-before-sealed":"bound-exact-individual-before");
     return request->handle;
 }
 int32_t BindObserverTarget(uintptr_t parent,uint64_t name)noexcept{return BindObserverImpl(parent,name,0);}
