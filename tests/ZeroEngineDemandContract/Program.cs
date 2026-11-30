@@ -1598,23 +1598,6 @@ return {refresh=refresh}
     Check(!GenericObserverGuardSource.TryMirrorPrivateGuard(directModuleGuard,"sleeping",out var directModuleRefused,out var directModuleReason)&&
         directModuleRefused==directModuleGuard&&directModuleReason=="NO_AUTHOR_CHUNK_LIFECYCLE",
         "direct bridge also requires author chunk lifecycle");
-    // Run the same production staging method used by ANALYZE and GENERATE,
-    // with an installed library that already contains the invalid bridge.
-    var moduleRoot=Path.Combine(root,"library-lifecycle");
-    var moduleOwner=Path.Combine(moduleRoot,"Example");
-    Directory.CreateDirectory(moduleOwner);
-    File.WriteAllText(Path.Combine(moduleOwner,"init.lua"),"return require('library')\n");
-    File.WriteAllText(Path.Combine(moduleOwner,"library.lua"),brokenModuleGuard);
-    var moduleStaged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
-    var moduleCounts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
-    var moduleManifest=new List<object>();
-    var moduleSkipped=new List<object>();
-    Check(PassGeneratorService.TryStageScalarObserverDemand(moduleRoot,moduleStaged,moduleCounts,moduleManifest,moduleSkipped)==1&&
-        moduleStaged.Count==1&&moduleStaged.TryGetValue("Example/library.lua",out var moduleBytes)&&
-        Encoding.UTF8.GetString(moduleBytes)==moduleGuard&&moduleSkipped.Count==0,
-        "production stage must publish only the restored library");
-    Check(PassGeneratorService.TryStageScalarObserverDemand(moduleRoot,moduleStaged,moduleCounts,new List<object>(),new List<object>())==0,
-        "production stage library repair repeat");
     if(!privateSource)
     {
         var libraryDir=Path.Combine(root,"observer-schedule");

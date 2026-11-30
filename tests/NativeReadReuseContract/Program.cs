@@ -26,6 +26,50 @@ try
         File.WriteAllText(path,contents,new UTF8Encoding(false));
         return path;
     }
+    // Full production stage (the standalone Lua project links only source
+    // recognizers). Verify one-pass repair of a real installed child module.
+    var librarySource="""
+local enabled = false
+local function setEnabled(value)
+    if value then enabled = true return end
+    enabled = false
+end
+registerForEvent("onInit", function()
+    Observe("ExampleClass", "ExampleMethod", function()
+        if not enabled then return end
+        hit()
+    end)
+end)
+return {setEnabled=setEnabled}
+""".Replace("\r\n","\n",StringComparison.Ordinal);
+    var scalarType=core.GetType("GCETRuntimeProfiler.Core.Services.GenericObserverGuardSource",true)!;
+    var scalarMirror=scalarType.GetMethod("TryMirrorScalarGuards",BindingFlags.Static|BindingFlags.NonPublic)!;
+    object?[] mirrorArgs=[librarySource,null,null,null];
+    Check((bool)scalarMirror.Invoke(null,mirrorArgs)!,"library repair fixture must first generate a valid entrypoint bridge");
+    string AsLibrary(string source)=>source
+        .Replace("registerForEvent(\"onInit\", function()","local function initModule()",StringComparison.Ordinal)
+        .Replace("end)\nreturn {setEnabled=setEnabled}","end\nreturn {setEnabled=setEnabled,init=initModule}",StringComparison.Ordinal);
+    var restoredLibrary=AsLibrary(librarySource);
+    var brokenLibrary=AsLibrary((string)mirrorArgs[1]!);
+    var moduleRoot=Path.Combine(root,"library-lifecycle");
+    var moduleOwner=Path.Combine(moduleRoot,"Example");
+    Directory.CreateDirectory(moduleOwner);
+    File.WriteAllText(Path.Combine(moduleOwner,"init.lua"),"return require('library')\n");
+    File.WriteAllText(Path.Combine(moduleOwner,"library.lua"),brokenLibrary);
+    var moduleStaged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+    var moduleCounts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+    var moduleManifest=new List<object>();
+    var moduleSkipped=new List<object>();
+    var scalarStage=typeof(PassGeneratorService).GetMethod("TryStageScalarObserverDemand",BindingFlags.Static|BindingFlags.NonPublic)!;
+    object?[] scalarStageArgs=[moduleRoot,moduleStaged,moduleCounts,moduleManifest,moduleSkipped];
+    Check((int)scalarStage.Invoke(null,scalarStageArgs)! ==1&&
+        moduleStaged.Count==1&&moduleStaged.TryGetValue("Example/library.lua",out var moduleBytes)&&
+        Encoding.UTF8.GetString(moduleBytes)==restoredLibrary&&moduleSkipped.Count==0&&
+        moduleManifest.Single().ToString()!.Contains("RESTORED_AUTHOR_LIFECYCLE"),
+        "production stage must publish only the restored library and truthful source state");
+    Check((int)scalarStage.Invoke(null,[moduleRoot,moduleStaged,moduleCounts,new List<object>(),new List<object>()])! ==0,
+        "production stage library repair repeat");
+    Console.WriteLine("Production scalar observer stage library lifecycle repair and repeat PASS");
     var main=Save("Example/init.lua", """
         -- Game.GetPlayer() should not change
         local quoted = "Game.GetQuestsSystem()"
