@@ -2,9 +2,8 @@ using System.Text.RegularExpressions;
 
 namespace GCETRuntimeProfiler.Core.Services;
 
-// Read-only first recognition slice. It reports structural proof separately
-// from native eligibility: no source rewrite until exact individual Context
-// binding and a matching native capability exist. No event/mod/state names.
+// Structural observer recognition and a narrow reusable private-guard mirror.
+// Source proof remains separate from exact native Context admission.
 internal static class GenericObserverGuardSource
 {
     private static readonly Regex Lex = new(
@@ -162,4 +161,275 @@ internal static class GenericObserverGuardSource
         }
         return result;
     }
+    // Generic source-owned compound predicate: private boolean/nil flags
+    // and the length of a nonescaping private table compared with a captured
+    // length. The existing guard is the ONLY sleep authority. Invalidate
+    // before each complete mutation, including error/reentrant paths; never
+    // recompute a mod's predicate in native or move its callback.
+    private const string DirectGuardHelper = """
+-- G-CET native private guard bridge v1
+local __gcetDirectGuard = {}
+do
+    local lane, attempted, requested, registered, retired, holds = nil, false, false, false, false, 0
+    function __gcetDirectGuard.Cancel()
+        retired = true
+        if lane then lane.Cancel(); lane = nil end
+        __gcetDirectGuard.entry = nil
+    end
+    function __gcetDirectGuard.BeforeRegister()
+        -- A second registration is not the same Context. Leave both stock.
+        if registered then __gcetDirectGuard.Cancel() end
+        registered = true
+    end
+    function __gcetDirectGuard.Begin()
+        holds = holds + 1
+        if requested then
+            requested = false
+            if lane then lane.SetActive(true) end
+        end
+    end
+    function __gcetDirectGuard.End()
+        holds = holds - 1
+    end
+    function __gcetDirectGuard.Sleep(klass, method, phase)
+        if retired or holds ~= 0 or requested then return end
+        requested = true
+        if not attempted then
+            attempted = true
+            local ok, engine = pcall(GetMod, "0-Engine")
+            local schedule = ok and type(engine) == "table" and engine.Schedule
+            if type(schedule) == "table" and type(schedule.OwnNativeObserver) == "function" then
+                local accepted, value = pcall(schedule.OwnNativeObserver, klass, method, function(fn)
+                    __gcetDirectGuard.entry = fn
+                end, phase)
+                if accepted then lane = value end
+            end
+        end
+        if lane then lane.SetActive(false) end
+    end
+end
+registerForEvent("onShutdown", __gcetDirectGuard.Cancel)
+-- G-CET native private guard bridge end
+""";
+    private const string DirectBegin="__gcetDirectGuard.Begin(); ";
+    private const string DirectEnd="; __gcetDirectGuard.End()";
+    private const string DirectRegister="__gcetDirectGuard.BeforeRegister(); ";
+    private const string DirectEntry="if __gcetDirectGuard.entry then __gcetDirectGuard.entry() end; ";
+    private const string DirectMarker="-- G-CET native private guard bridge";
+    private static bool TryStripPrivateGuard(string source,out string candidate,out List<string> oldSleep,out string reason)
+    {
+        candidate=source;oldSleep=new();
+        reason="PRIVATE_GUARD_SOURCE_UNPROVEN";
+        // Recognize exact owned fragments independently, then prove the
+        // original current program. Unknown helper drift is never replaced.
+        var nl=source.Contains("\r\n",StringComparison.Ordinal)?"\r\n":"\n";
+        string NL(string x)=>x.Replace("\r\n","\n",StringComparison.Ordinal).Replace("\n",nl,StringComparison.Ordinal);
+        var helper=NL(DirectGuardHelper+"\n");
+        var owned=Regex.Matches(candidate,Regex.Escape(helper));
+        if(owned.Count>1)return false;
+        if(owned.Count==1)candidate=candidate.Remove(owned[0].Index,owned[0].Length);
+        // The exact bridge may be partially present. Strip only actual code
+        // tokens, not similarly named comments, strings or user examples.
+        var prior=Lex.Matches(candidate).Cast<Match>().Where(m=>!m.Groups["comment"].Success).ToArray();
+        var removals=new List<(int Start,int Length)>();
+        for(int i=0;i<prior.Length;++i)
+        {
+            var x=prior[i];
+            if(x.Value!="__gcetDirectGuard")continue;
+            if(i>0&&At(prior,i-1,";","__gcetDirectGuard",".","End","(",")"))
+            {
+                var start=prior[i-1].Index;
+                if(candidate.AsSpan(start).StartsWith(DirectEnd,StringComparison.Ordinal))
+                    removals.Add((start,DirectEnd.Length));
+            }
+            foreach(var f in new[]{DirectBegin,DirectRegister})
+                if(candidate.AsSpan(x.Index).StartsWith(f,StringComparison.Ordinal))
+                    removals.Add((x.Index,f.Length));
+            if(i>0&&prior[i-1].Value=="if"&&candidate.AsSpan(prior[i-1].Index).StartsWith(DirectEntry,StringComparison.Ordinal))
+                removals.Add((prior[i-1].Index,DirectEntry.Length));
+            if(At(prior,i,"__gcetDirectGuard",".","Sleep","(")&&i+9<prior.Length&&
+                DirectString(prior[i+4])&&At(prior,i+5,",")&&DirectString(prior[i+6])&&
+                At(prior,i+7,",")&&DirectString(prior[i+8])&&At(prior,i+9,")",";"))
+            {
+                var fragment="__gcetDirectGuard.Sleep("+prior[i+4].Value+","+prior[i+6].Value+","+prior[i+8].Value+"); ";
+                if(candidate.AsSpan(x.Index).StartsWith(fragment,StringComparison.Ordinal))
+                {removals.Add((x.Index,fragment.Length));oldSleep.Add(fragment);}
+            }
+        }
+        foreach(var r in removals.Distinct().OrderByDescending(x=>x.Start))
+            candidate=candidate.Remove(r.Start,r.Length);
+        if(candidate.Contains("__gcetDirectGuard",StringComparison.Ordinal)||candidate.Contains(DirectMarker,StringComparison.Ordinal))
+        {reason="UNKNOWN_DIRECT_BRIDGE_FRAGMENT";return false;}
+        return true;
+    }
+
+    // Read-only legacy source ownership checks may ignore exact generated fragments.
+    internal static bool TryPrivateGuardAuthor(string source,out string author) =>
+        TryStripPrivateGuard(source,out author,out _,out _);
+
+    internal static bool TryMirrorPrivateGuard(string source,string guard,out string next,out string reason)
+    {
+        next=source;
+        if(!TryStripPrivateGuard(source,out var candidate,out var oldSleep,out reason))return false;
+        var nl=source.Contains("\r\n",StringComparison.Ordinal)?"\r\n":"\n";
+        var helper=(DirectGuardHelper+"\n").Replace("\r\n","\n",StringComparison.Ordinal).Replace("\n",nl,StringComparison.Ordinal);
+
+        var t=Lex.Matches(candidate).Cast<Match>().Where(m=>!m.Groups["comment"].Success).ToArray();
+        if(!Depths(t,out var depth))return false;
+        // The admitted table is a literal, does not escape, and only the
+        // standard ipairs/insert/remove paths may consume it. Reflection,
+        // dynamic environments, metatable mutation and registrar aliases
+        // cannot establish this source contract.
+        if(t.Any(x=>x.Groups["id"].Success&&x.Value is
+            "debug" or "getupvalue" or "setupvalue" or "upvaluejoin" or "getfenv" or "setfenv" or "_G" or "_ENV" or "ffi" or "load" or "loadstring" or "loadfile" or "dofile" or "goto" or "setmetatable" or "rawset"))
+        {reason="REFLECTION_OR_DYNAMIC_ENVIRONMENT";return false;}
+        for(int i=0;i<t.Length;++i)
+        {
+            if(t[i].Value=="ipairs"&&(!At(t,i+1,"(")||(i>0&&t[i-1].Value is "function" or "local" or "." or ":")))return false;
+            if(t[i].Value=="table"&&(!At(t,i+1,".")||i+3>=t.Length||!Name(t[i+2])||!At(t,i+3,"(")))return false;
+            if(Observer(t[i].Value)&&(!At(t,i+1,"(")||(i>0&&t[i-1].Value is "." or ":" or "function" or "local")))return false;
+            if((t[i].Value is "type" or "pcall")&&!(i>0&&(t[i-1].Value is "." or ":")))
+            {
+                if(!At(t,i+1,"(")||(i>0&&t[i-1].Value is "local" or "function"))return false;
+            }
+            if(t[i].Value=="GetMod")
+            {
+                if(!(At(t,i+1,"(")||(i>=2&&At(t,i-2,"pcall","(","GetMod",",")))||
+                    (i>0&&t[i-1].Value is "local" or "function" or "." or ":"))return false;
+            }
+            if(t[i].Value=="registerForEvent"&&At(t,i+1,"="))return false;
+            if(At(t,i,"local","registerForEvent")||At(t,i,"function","registerForEvent"))return false;
+        }
+
+        // A deliberately small pure grammar, independent of target/mod and
+        // variable names. More predicates are admitted only with equivalent
+        // dependency proof. No arbitrary call, global or mutable receiver.
+        var declarations=Enumerable.Range(0,t.Length).Where(i=>depth[i]==0&&At(t,i,"local","function",guard,"(",")","return")).ToArray();
+        if(declarations.Length!=1)return false;
+        var g=declarations[0];int k=g+6;
+        if(k+15>=t.Length||!Name(t[k])||!At(t,k+1,"=","=","true","and","not")||
+            !Name(t[k+6])||!At(t,k+7,"and","not")||!Name(t[k+9])||
+            !At(t,k+10,"and","#")||!Name(t[k+12])||!At(t,k+13,"=","=")||
+            !Name(t[k+15])||!At(t,k+16,"end"))return false;
+        var flags=new[]{t[k].Value,t[k+6].Value,t[k+9].Value};
+        string table=t[k+12].Value,count=t[k+15].Value;
+        var deps=flags.Concat(new[]{table,count,guard}).ToArray();
+        if(deps.Distinct(StringComparer.Ordinal).Count()!=deps.Length)return false;
+        var defs=new Dictionary<string,int>(StringComparer.Ordinal);
+        foreach(var dep in deps.Where(d=>d!=guard))
+        {
+            var matches=Enumerable.Range(0,g).Where(i=>depth[i]==0&&At(t,i,"local",dep,"=")).ToArray();
+            if(matches.Length!=1)return false;
+            var d=matches[0]+1;
+            if(dep==table)
+            {
+                if(!At(t,d+2,"{"))return false;
+                int braces=1,j=d+3;
+                for(;j<t.Length&&braces!=0;j++)
+                {if(t[j].Value=="{")braces++;else if(t[j].Value=="}")braces--;}
+                if(braces!=0||!EndsStatement(candidate,t,j-1))return false;
+            }
+            else if(dep==count)
+            {
+                if(!At(t,d+2,"#",table)||!EndsStatement(candidate,t,d+3))return false;
+            }
+            else if(!Literal(t[d+2])||!EndsStatement(candidate,t,d+2))return false;
+            defs[dep]=d;
+        }
+
+        // One exact inline direct observer. Other uses of the same predicate
+        // remain original (e.g. an onUpdate guard); no callback is duplicated.
+        var sites=new List<(int Registration,int Guard,int Return,string Sleep)>();
+        for(int i=g+17;i+8<t.Length;++i)
+        {
+            if(t[i].Value is not ("Observe" or "ObserveBefore" or "ObserveAfter")||
+                !StartsLine(candidate,t[i])||!At(t,i+1,"(")||!DirectString(t[i+2])||
+                !At(t,i+3,",")||!DirectString(t[i+4])||!At(t,i+5,",","function","("))continue;
+            int p=i+8;
+            while(p<t.Length&&(Name(t[p])||t[p].Value==","||t[p].Value=="."))p++;
+            if(!At(t,p,")","if",guard,"(",")","then","return","end"))continue;
+            if(t.Skip(i+8).Take(p-i-8).Any(x=>deps.Contains(x.Value)))return false;
+            var phase=t[i].Value=="ObserveAfter"?"after":"before";
+            var sleep="__gcetDirectGuard.Sleep("+t[i+2].Value+","+t[i+4].Value+",\""+phase+"\"); ";
+            sites.Add((i,p+1,p+6,sleep));
+        }
+        if(sites.Count!=1)return false;
+        var site=sites[0];
+        if(oldSleep.Any(x=>x!=site.Sleep)||oldSleep.Count>1)return false;
+        bool IsGuardRead(int i)=>i>=k&&i<=k+15;
+        bool InlineFunctionStart(int i)
+        {
+            if(i>3&&At(t,i-3,"function","(",")"))return true;
+            return i>4&&At(t,i-4,"function","(")&&Name(t[i-2])&&At(t,i-1,")");
+        }
+        bool StatementStart(int i)=>i>0&&(InlineFunctionStart(i)||
+            (StartsLine(candidate,t[i])&&!Continuation.Contains(t[i-1].Value)&&
+             t[i-1].Value is not ("local" or "for" or "function" or ";" or "return" or "if" or "elseif" or "while" or "until" or "not" or "#")));
+        bool StatementEnd(int i)=>At(t,i+1,"end")||At(t,i+1,";")||EndsStatement(candidate,t,i);
+        var writes=new List<(int Start,int End)>();
+        for(int i=0;i<t.Length;++i)
+        {
+            var v=t[i].Value;
+            if(!deps.Contains(v)||!t[i].Groups["id"].Success)continue;
+            if(v==guard)
+            {
+                if(i==g+2||i>g&&At(t,i-1,"if",guard,"(",")","then","return","end"))continue;
+                return false;
+            }
+            if(i==defs[v]||IsGuardRead(i))continue;
+            if(v==table)
+            {
+                if(i>0&&At(t,i-1,"#",table))continue;
+                if(i>=3&&At(t,i-3,"in","ipairs","(",table,")","do"))continue;
+                if(i<4||!At(t,i-4,"table",".")||t[i-2].Value is not ("insert" or "remove")||
+                    !At(t,i-1,"(",table,",")||!StatementStart(i-4)||i<=g)return false;
+                int paren=1,j=i+1;
+                for(;j<t.Length&&paren!=0;j++)
+                {if(t[j].Value=="(")paren++;else if(t[j].Value==")")paren--;}
+                if(paren!=0||!StatementEnd(j-1))return false;
+                writes.Add((t[i-4].Index,t[j-1].Index+t[j-1].Length));
+                continue;
+            }
+            if(v==count)
+            {
+                // Only an immutable captured length read: equality guard,
+                // early length refusal, or value argument followed by a
+                // callback (not a declaration or assignment).
+                if(i>=6&&At(t,i-6,"if","#",table,"~","=","(",count,")","then","return","end"))continue;
+                if(i>=3&&At(t,i-3,"(")&&Name(t[i-2])&&At(t,i-1,",",count,",","function"))continue;
+                return false;
+            }
+            if(i>0&&(t[i-1].Value is "if" or "elseif" or "not" or "and" or "or")&&
+                i+1<t.Length&&(t[i+1].Value is "then" or "and" or "or"))continue;
+            if(i<=g||!StatementStart(i)||!At(t,i+1,"=")||i+2>=t.Length)return false;
+            int last=i+2;
+            if(!Literal(t[last]))
+            {
+                if(!At(t,last,"not")||last+1>=t.Length||!Name(t[last+1]))return false;
+                last++;
+            }
+            if(!StatementEnd(last))return false;
+            writes.Add((t[i].Index,t[last].Index+t[last].Length));
+        }
+        if(writes.Count==0){reason="NO_REACTIVE_MUTATION_EDGES";return false;}
+        if(writes.Any(w=>w.Start<t[g].Index)||writes.Distinct().Count()!=writes.Count)return false;
+        // Do not accept a table-field assignment as a private scalar write.
+        // At a real statement boundary the nearest unmatched constructor
+        // cannot contain a scalar assignment unless inside a function.
+        // This subset refuses all direct writes lexically in table literals.
+        int braces=0;
+        var starts=writes.Select(w=>w.Start).ToHashSet();
+        foreach(var token in t)
+        {
+            if(braces>0&&starts.Contains(token.Index))return false;
+            if(token.Value=="{")braces++;else if(token.Value=="}")braces--;
+        }
+        var inserts=new List<(int At,string Fragment)>{(t[g].Index,helper),
+            (t[site.Registration].Index,DirectRegister),(t[site.Guard].Index,DirectEntry),
+            (t[site.Return].Index,site.Sleep)};
+        foreach(var w in writes){inserts.Add((w.Start,DirectBegin));inserts.Add((w.End,DirectEnd));}
+        foreach(var edit in inserts.OrderByDescending(x=>x.At))candidate=candidate.Insert(edit.At,edit.Fragment);
+        next=candidate;reason="PRIVATE_GUARD_MUTATIONS_PROVEN";return true;
+    }
+
 }

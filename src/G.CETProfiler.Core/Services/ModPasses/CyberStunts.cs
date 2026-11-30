@@ -37,9 +37,10 @@ internal static partial class SemanticInjectors
             var hasFarGate = file.Text.Contains("__gcetStuntsLocationSleeping()",StringComparison.Ordinal);
             var hasInlineHost = file.Text.Contains("host:attachCompiled(10039,",StringComparison.Ordinal);
             const string bridge = "require(\"GCET_Semantic/cyberstunts_native_worker\").attach(";
-            var hasExternalBridge = file.Text.Split(bridge,StringSplitOptions.None).Length==2 &&
+            var mirrorKnown=GenericObserverGuardSource.TryPrivateGuardAuthor(file.Text,out var author);
+            var hasExternalBridge = mirrorKnown && author.Split(bridge,StringSplitOptions.None).Length==2 &&
                 file.Text.Contains("-- G-CET semantic:cyberstunts-native-worker-v1",StringComparison.Ordinal) &&
-                file.Text.Contains("function(near) __gcetStuntsNativeFar=not near;wasVehicleAirborne=nil end",StringComparison.Ordinal);
+                author.Contains("function(near) __gcetStuntsNativeFar=not near;wasVehicleAirborne=nil end",StringComparison.Ordinal);
             if(hasFarGate && hasExternalBridge && !hasInlineHost)
             {
                 // The pristine native-location generator also extracts its

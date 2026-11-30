@@ -1311,6 +1311,90 @@ return __gcetApi
             Check(process.ExitCode==0,"legacy generated observer execution failed: "+scenario);
         }
     }
+    // Actual direct private guard emitter, including every mutable input.
+    var compoundGuard="""
+local far = nil
+local busy = false
+local edited = false
+local regions = {}
+local fixed = #regions
+local function sleeping()
+    return far==true and not busy and not edited and #regions==fixed
+end
+local function setFar(near)
+    far = not near
+end
+local function setBusy()
+    busy = true
+end
+local function clearBusy()
+    busy = false
+end
+local function edit()
+    edited = true
+end
+local function add(make)
+    table.insert(regions, make())
+end
+local function remove()
+    table.remove(regions, 1)
+end
+registerForEvent("onInit", function()
+    Observe("ArbitraryClass", "Event", function()
+        if sleeping() then return end
+        hit()
+    end)
+end)
+return {setFar=setFar,setBusy=setBusy,clearBusy=clearBusy,edit=edit,add=add,remove=remove}
+""";
+    Check(GenericObserverGuardSource.TryMirrorPrivateGuard(compoundGuard,"sleeping",out var directSource,out var directReason)&&
+        directSource!=compoundGuard,"compound direct source admission: "+directReason);
+    Check(GenericObserverGuardSource.TryPrivateGuardAuthor(directSource,out var directAuthor)&&directAuthor==compoundGuard,
+        "all author bytes preserved by exact owned fragments");
+    Check(GenericObserverGuardSource.TryMirrorPrivateGuard(directSource,"sleeping",out var directRepeat,out _)&&directRepeat==directSource,
+        "direct guard generation idempotence");
+    var partialDirectGuard=directSource.Replace("__gcetDirectGuard.Begin(); busy = true","busy = true",StringComparison.Ordinal);
+    Check(partialDirectGuard!=directSource&&GenericObserverGuardSource.TryMirrorPrivateGuard(partialDirectGuard,"sleeping",out var directCompleted,out _)&&
+        directCompleted==directSource,"partial mutation hook completion");
+    foreach(var unknown in new[]{
+        compoundGuard.Replace("table.insert(regions, make())","mutate(regions)"),
+        compoundGuard.Replace("busy = true","local busy = true"),
+        compoundGuard.Replace("local fixed = #regions","local fixed = #regions + read()"),
+        compoundGuard.Replace("local regions = {}","local regions = {} or other"),
+        compoundGuard.Replace("if sleeping() then return end","if sleeping() then return 7 end"),
+        compoundGuard+"\nlocal alias = Observe",
+        compoundGuard+"\nlocal alias = sleeping",
+        compoundGuard.Replace("table.insert(regions, make())","return\n    table.insert(regions, make())"),
+        directSource.Replace("holds = holds + 1","holds = holds + 2")
+    })
+        Check(!GenericObserverGuardSource.TryMirrorPrivateGuard(unknown,"sleeping",out var refused,out _)&&refused==unknown,
+            "unsafe private guard or unknown bridge must remain unchanged");
+    var customGuard=compoundGuard.Replace("        hit()","        local unrelated = {}; unrelated.type = 3\n        hit()");
+    Check(GenericObserverGuardSource.TryMirrorPrivateGuard(customGuard,"sleeping",out var customDirect,out _)&&
+        GenericObserverGuardSource.TryPrivateGuardAuthor(customDirect,out var customAuthor)&&customAuthor==customGuard,
+        "compatible custom source retained");
+    var dosGuard=compoundGuard.Replace("\r\n","\n").Replace("\n","\r\n");
+    Check(GenericObserverGuardSource.TryMirrorPrivateGuard(dosGuard,"sleeping",out var dosDirect,out _)&&
+        GenericObserverGuardSource.TryPrivateGuardAuthor(dosDirect,out var dosAuthor)&&dosAuthor==dosGuard,
+        "CRLF direct source preservation");
+    var afterGuard=compoundGuard.Replace("Observe(","ObserveAfter(");
+    Check(GenericObserverGuardSource.TryMirrorPrivateGuard(afterGuard,"sleeping",out var afterDirect,out _)&&
+        afterDirect.Contains("__gcetDirectGuard.Sleep(\"ArbitraryClass\",\"Event\",\"after\")"),
+        "direct phase proof");
+    if(!privateSource)
+    {
+        var directDir=Path.Combine(root,"observer-schedule");
+        File.WriteAllText(Path.Combine(directDir,"Direct.lua"),directSource);
+        foreach(var scenario in new[]{"complete","missing-native","mutation-error","repeat-registration"})
+        {
+            var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
+            psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteDirectGuard.lua");
+            psi.ArgumentList.Add(directDir);psi.ArgumentList.Add(scenario);
+            using var process=Process.Start(psi)!;process.WaitForExit();
+            Check(process.ExitCode==0,"actual direct guard execution: "+scenario);
+        }
+    }
+    Console.WriteLine("Private compound observer guard: source proof, partial completion, exact author preservation, phase and repeat PASS");
     // Generic leading-guard recognition: no method/class/mod/name allowlist.
     var genericGuard="""
 local enabled = false

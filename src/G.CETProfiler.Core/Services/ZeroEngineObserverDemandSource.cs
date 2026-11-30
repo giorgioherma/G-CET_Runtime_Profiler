@@ -395,7 +395,7 @@ end
     // Compatibility hosts start their canonical Scheduler on first use.
     // Native preparation is a cold one-shot, but it still needs that exact
     // activation edge. Never install another recurring driver.
-    private const string ScheduleBindingHook = """
+    private const string PreviousScheduleBindingHook = """
 if type(__scheduler.Demand) == "table" and type(__scheduler.Demand.SetObserverSchedule) == "function" then
     __scheduler.Demand.SetObserverSchedule(function(...)
         __activate()
@@ -403,6 +403,25 @@ if type(__scheduler.Demand) == "table" and type(__scheduler.Demand.SetObserverSc
     end)
 end
 """;
+    private const string DirectObserverExport = """
+if type(__scheduler.Demand) == "table" and __scheduler.Demand.ObserverPhaseAware == true
+    and type(__scheduler.Demand.OwnObserver) == "function" and __schedule.OwnNativeObserver == nil then
+    __schedule.OwnNativeObserver = function(klass, method, setEntry, phase)
+        -- Independent direct observers require exact registration tickets.
+        -- Never claim the older single-owner or target-only ABI.
+        local ok, supported = pcall(function()
+            return type(Game.GCETObserverPrepareLane) == "function"
+                and type(Game.GCETObserverBindLane) == "function"
+                and type(Game.GCETObserverCancelLane) == "function"
+                and (phase ~= "after" or type(Game.GCETObserverPrepareAfterLane) == "function")
+        end)
+        if not ok or not supported then return nil end
+        return __scheduler.Demand.OwnObserver(klass, method, setEntry, nil, phase)
+    end
+end
+""";
+    private static string ScheduleBindingHook => PreviousScheduleBindingHook.Replace("\r\n","\n",StringComparison.Ordinal)
+        +"\n"+DirectObserverExport.Replace("\r\n","\n",StringComparison.Ordinal);
     internal static bool TryScheduleBindingHost(string source,out string next)
     {
         next=source;
@@ -411,12 +430,22 @@ end
         var match=Regex.Matches(source,@"(?m)^(?<indent>[ \t]*)"+Regex.Escape(anchor)+@"[ \t]*(?=\r?$)");
         if(match.Count!=1)return false;
         var m=match[0];var indent=m.Groups["indent"].Value;
-        var hook=NL(source,indent+ScheduleBindingHook.Replace("\r\n","\n",StringComparison.Ordinal)
+        string Fragment(string template)=>NL(source,indent+template.Replace("\r\n","\n",StringComparison.Ordinal)
             .Replace("\n","\n"+indent,StringComparison.Ordinal)+"\n");
+        var hook=Fragment(ScheduleBindingHook);
+        var previous=Fragment(PreviousScheduleBindingHook);
         var candidate=source;
-        bool existing=m.Index>=hook.Length&&candidate.AsSpan(m.Index-hook.Length,hook.Length).SequenceEqual(hook.AsSpan());
-        if(existing)candidate=candidate.Remove(m.Index-hook.Length,hook.Length);
-        if(candidate.Contains("SetObserverSchedule",StringComparison.Ordinal))return false;
+        int at=m.Index;
+        foreach(var fragment in new[]{Fragment(DirectObserverExport),previous})
+        {
+            if(at>=fragment.Length&&candidate.AsSpan(at-fragment.Length,fragment.Length).SequenceEqual(fragment.AsSpan()))
+            {
+                at-=fragment.Length;
+                candidate=candidate.Remove(at,fragment.Length);
+            }
+        }
+        if(candidate.Contains("SetObserverSchedule",StringComparison.Ordinal)||
+           candidate.Contains("OwnNativeObserver",StringComparison.Ordinal))return false;
         var t=Tokens(candidate);
         if(ShapeCount(t,"local __ok, __scheduler = pcall(require, \"modules/G-CET/Scheduler\")")!=1||
             ShapeCount(t,"local function __activate() if __started then return end __scheduler.Init(nil, nil)")!=1||
@@ -425,8 +454,7 @@ end
             ShapeCount(t,anchor)!=1||
             ShapeCount(t,"pcall(__scheduler.Update,")!=1||
             t.Count(x=>x.Value=="__activate")!=2)return false;
-        if(existing){next=source;return true;}
-        next=source.Insert(m.Index,hook);return true;
+        next=candidate.Insert(at,hook);return true;
     }
 
     internal static int TryStageScheduleBinding(ref FixedZeroEngineBuild framework,bool nativeAvailable,

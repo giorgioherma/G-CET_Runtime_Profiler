@@ -7905,6 +7905,7 @@
         }
       ],
       "sourceProof": {
+        "sourceCompletionAuthoritative": true,
         "ownerAll": [
           "local __gcetStuntsFixedCount=#jumps",
           "local function __gcetStuntsAttachNative()",

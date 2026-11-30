@@ -91,7 +91,7 @@ foreach($required in @('G-CET native location:cyberstunts-v1',
  'registerForEvent("onDraw"','registerForEvent("onOverlayOpen"')) {
  if(!$result.Output.Contains($required)){throw "Missing CyberStunts postcondition: $required"}
 }
-if(([regex]::Matches($result.Output,'if __gcetStuntsLocationSleeping\(\) then return end')).Count -ne 2){
+if(([regex]::Matches($result.Output,'if __gcetStuntsLocationSleeping\(\) then (?:__gcetDirectGuard\.Sleep\("DriveEvents","OnUpdate","before"\); )?return end')).Count -ne 2){
  throw 'Distant idling must cover DriveEvents and the frame scorer independently'
 }
 # Real onUpdate source has early SystemRequests/TimeSystem reads. Verify
