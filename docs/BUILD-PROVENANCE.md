@@ -1,6 +1,6 @@
 # Review of CET components in GCO v1.2.7
 
-Start with the [exact GCO review candidate](https://github.com/giorgioherma/Gs-Cyberpunk2077_Optimizations/blob/main/docs/review/NEXUS-REVIEW.md). The standalone release history and historical SECURITY/build notes describe earlier binaries; do not identify the integrated candidate by those old hashes.
+Start with the [exact GCO build record](https://github.com/giorgioherma/Gs-Cyberpunk2077_Optimizations/blob/main/docs/distribution/BUILD-PROVENANCE.md). The standalone release history and historical SECURITY/build notes describe earlier binaries; do not identify the integrated candidate by those old hashes.
 
 | Shipped component | Exact owner source | CI evidence |
 | --- | --- | --- |
@@ -15,4 +15,4 @@ The historical native builder directory is named v2.11.0, but the **actual manif
 - Managed CET manager/Resolver are rebuilt by the GCO workflow from the exact owner source with .NET 10 retarget and declared GCO lifecycle adaptations. Native payload bytes are imported and hash-checked. See [GCO assembly script](https://github.com/giorgioherma/Gs-Cyberpunk2077_Optimizations/blob/4a087c5876244d58af2a7755920bc745405928cc/integrations/three-profiler-test/Build-Test.ps1).
 - [Lifecycle architecture](ARCHITECTURE.md), [build policy](HANDOFF/BUILD-PIPELINE.md), [source-aware semantic catalog](../resolver-knowledge/semantic-library.json), [security overview](../SECURITY.md). CET owner controls backup/restore, capture, attribution and Lua optimization. GCO orchestrates it.
 - Native inspection should include the actual profiler hook/patch source, LuaJIT GC instrumentation and G-Engine observer binding/identity, guard, invocation and cleanup sources. These instrument an offline single-player game and may trigger heuristic scanner findings; no scanner exemptions or claims of independent safety. Native CI and controlled tests do not establish all mod gameplay parity. The #2731 fix restores ordinary NC Delights observers in registrar-free libraries; live post-fix verification is separate.
-- Public source and test history remain available. Private third-party mod originals and game files are not included in this reviewer record. Exact archive inventory, licensing/permission review and Nexus acceptance are tracked centrally.
+- Public source and test history remain available. Private third-party mod originals and game files are not included in this reviewer record. Exact archive inventory, licensing/permission review are tracked centrally.
