@@ -1,6 +1,6 @@
 # Security and Binary Provenance
 
-This document is intended for users, antivirus/security reviewers, and platform moderators reviewing the G-CET Runtime Profiler portable Windows package.
+This document describes security-relevant behavior and binary provenance for the G-CET Runtime Profiler portable Windows package.
 
 ## What the application does
 
@@ -102,7 +102,7 @@ The canonical release publishes a matching `.sha256.txt` asset beside the ZIP. T
 
 A scanner or moderation report should be matched against that published checksum before it is treated as a report for the current canonical release.
 
-## Notes for Nexus Mods / security reviewers
+## Security and build verification
 
 For a compiled-code review, the relevant public material is:
 
