@@ -164,11 +164,11 @@ internal static class GgcCaptureCalibrationService
             control = new
             {
                 stepAndIntervalPlayerControlled = true,
-                defaultIncrementalStepKiB = 50,
-                defaultIncrementalIntervalMs = 500,
-                selectableStepKiB = new[] { 50, 150, 4096, 8192 },
-                selectableIntervalMs = new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1500, 1000, 750, 500, 400, 300, 250, 200, 150, 100, 75, 50 },
-                automaticWorkloadProtectionByDefault = true,
+                defaultIncrementalStepKiB = 0,
+                defaultIncrementalIntervalMs = 10000,
+                selectableStepKiB = new[] { 0, 1, 10, 50, 200 },
+                selectableIntervalMs = new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200 },
+                automaticWorkloadProtectionByDefault = false,
                 enabledByDefault = true,
                 directGcCostSafetyMonitored = true
             },

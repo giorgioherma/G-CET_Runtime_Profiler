@@ -141,8 +141,8 @@ Check(observed["gcPressure"]!["observedSlowStepSamples"]!.GetValue<int>() == 3 &
 Check(observed["assistance"]!["measuredOriginalCetMsPerSecond"]!.GetValue<double>() == 120 &&
       observed["assistance"]!["estimatedFreedCetMsPerSecond"] is null &&
       observed["assistance"]!["recommendedIntensityPercent"] is null &&
-      observed["control"]!["defaultIncrementalStepKiB"]!.GetValue<int>() == 50 &&
-      observed["control"]!["defaultIncrementalIntervalMs"]!.GetValue<int>() == 500,
+      observed["control"]!["defaultIncrementalStepKiB"]!.GetValue<int>() == 0 &&
+      observed["control"]!["defaultIncrementalIntervalMs"]!.GetValue<int>() == 10000,
     "ANALYZE wrongly predicted savings without actually applying sources");
 
 // Varied gameplay supplies a measured (still provisional) workload
@@ -383,8 +383,8 @@ try
           !threshold.Contains("defaultFrequencyMs") &&
           !threshold.Contains("estimatedGgcStartingCpuMsPerSecond") &&
           source.Contains("local stepSizes = {0, 1, 10, 50, 200}") &&
-          source.Contains("local intervals = {0, 10000, 5000, 3000, 2000, 1000, 500, 300, 200, 100, 50}") &&
-          source.Contains("local manualKiB, manualIntervalMs = 50, 3000") &&
+          source.Contains("local intervals = {0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200}") &&
+          source.Contains("local manualKiB, manualIntervalMs = 0, 10000") &&
           source.Contains("pcall(collectgarbage, \"step\", manualKiB)") &&
           source.Contains("if manualIntervalMs == 0 then") &&
           source.Contains("Natural LuaJIT cycles: NOT MEASURED by helper") &&
@@ -414,10 +414,10 @@ try
           Math.Abs(doc.GetProperty("estimatedFreedCetMsPerSecond").GetDouble() -
               Val(values,"EstimatedFreedCetMsPerSecond")) < 1e-5 &&
           !doc.TryGetProperty("DefaultIntensityPercent", out _) &&
-          doc.GetProperty("defaultStepKiB").GetInt32() == 50 &&
-          doc.GetProperty("defaultStepIntervalMs").GetInt32() == 3000 &&
+          doc.GetProperty("defaultStepKiB").GetInt32() == 0 &&
+          doc.GetProperty("defaultStepIntervalMs").GetInt32() == 10000 &&
           doc.GetProperty("selectableStepKiB").EnumerateArray().Select(x => x.GetInt32()).SequenceEqual(new[] { 0, 1, 10, 50, 200 }) &&
-          doc.GetProperty("selectableIntervalMs").EnumerateArray().Select(x => x.GetInt32()).SequenceEqual(new[] { 0, 10000, 5000, 3000, 2000, 1000, 500, 300, 200, 100, 50 }) &&
+          doc.GetProperty("selectableIntervalMs").EnumerateArray().Select(x => x.GetInt32()).SequenceEqual(new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200 }) &&
           !doc.TryGetProperty("defaultAutomaticWorkloadProtection", out _),
         "Pass manifest lacks verifiable per-rule savings evidence");
 
@@ -429,7 +429,7 @@ try
     }
     // Source-proven upgrade for all previously generated single-controller
     // versions, never marker-only trust or a second independent worker.
-    foreach(var version in new[]{"V1","V2","V3","V4","V5","V6","V7","V8","V9","V10","V11"})
+    foreach(var version in new[]{"V1","V2","V3","V4","V5","V6","V7","V8","V9","V10","V11","V12"})
     {
         using var stream=assembly.GetManifestResourceStream(
             "GCETRuntimeProfiler.GgcGeneratedRuntime"+version+".reference.lua");

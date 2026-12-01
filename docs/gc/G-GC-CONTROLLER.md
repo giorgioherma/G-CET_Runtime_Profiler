@@ -1,3 +1,7 @@
+## 2026-12-01 — G-GC V13 manual presets
+
+Owner-approved defaults: **0 KiB / 10s**. Step sizes remain 0, 1, 10, 50, 200 KiB; the zero button reads `0 KiB (triggers GC step)`. Interval presets: OFF / 30s / 20s / 10s / 5s / 3s / 2s / 1s / 500ms / 300ms / 200ms. Removed 100ms and 50ms. Existing supported saved choices and OFF are preserved; retired 50/100ms V3 choices migrate to 200ms without changing the saved size. Older V2 20/30s settings retain their actual interval. Fresh installs use the new defaults. Schema 4 and preference format V3 are unchanged. V12 runtime retained as an inert exact migration reference. No workload gating, native rebuild, other optimization change, or version bump. Source and manifest contracts updated; owner CI and gameplay validation pending.
+
 ## 2026-11-23 — Current G-GC runtime V12 (supersedes earlier manual/automatic/A-B sections)
 
 Owner-approved runtime settings: requested GC step **0 / 1 / 10 / 50 / 200 KiB**; interval **OFF / 10s / 5s / 3s / 2s / 1s / 500ms / 300ms / 200ms / 100ms / 50ms**, default **50 KiB per 3 seconds**. OFF maps to interval 0. **0 KiB is an actual `collectgarbage("step", 0)` request, not an OFF setting**, and LuaJIT may perform meaningful internal work. These are requested GC step arguments, **not** recovered bytes or guaranteed work amounts.

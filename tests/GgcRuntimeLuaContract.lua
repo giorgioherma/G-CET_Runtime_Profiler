@@ -104,9 +104,9 @@ local output = draw()
 assert(sliders["##Collection interval"].lo == 1 and
        sliders["##Collection interval"].hi == 11,
   "unexpected interval control range")
-assert(output:find("Collection interval: 3000 ms", 1, true),
-  "default must be 3 seconds")
-assert(output:find("Requested GC step argument: 50 KiB", 1, true))
+assert(output:find("Collection interval: 10000 ms", 1, true),
+  "default must be 10 seconds")
+assert(output:find("Requested GC step argument: 0 KiB", 1, true))
 assert(output:find("Cycles completed BY helper calls", 1, true))
 assert(output:find("Natural LuaJIT cycles: NOT MEASURED", 1, true))
 assert(output:find("Sampled heap low / high", 1, true))
@@ -115,19 +115,21 @@ assert(not output:find("Workload:", 1, true) and
   "obsolete workload or A/B UI is still displayed")
 close()
 local before = #steps
-advance(3.1)
-assert(#steps == before + 1 and steps[#steps] == 50,
-  "50 KiB / 3 s default failed")
+advance(8.9)
+assert(#steps == before, "default issued early step")
+advance(.3)
+assert(#steps == before + 1 and steps[#steps] == 0,
+  "0 KiB / 10 s default failed")
 assert(savedSettings == nil, "default should not rewrite preferences")
 
 -- OFF is an interval, whereas size zero is an actual LuaJIT step request.
 setInterval(1)
-assert(savedSettings == "v3 50 0\n", "OFF must persist unambiguously")
+assert(savedSettings == "v3 0 0\n", "OFF must persist unambiguously")
 before = #steps
 advance(12)
 assert(#steps == before, "OFF executed a collector call")
-setInterval(4) -- 3 seconds
-press("0 KiB")
+setInterval(6) -- 3 seconds
+press("0 KiB (triggers GC step)")
 before = #steps
 advance(3.2)
 assert(#steps == before + 1 and steps[#steps] == 0,
@@ -137,19 +139,19 @@ close()
 
 -- All five size choices pass exactly the requested KiB parameter,
 -- including zero. No additional / hidden adaptive collector.
-setInterval(11) -- 50ms
-for _, choice in ipairs({{"0 KiB",0},{"1 KiB",1},{"10 KiB",10},
+setInterval(11) -- 200ms
+for _, choice in ipairs({{"0 KiB (triggers GC step)",0},{"1 KiB",1},{"10 KiB",10},
                         {"50 KiB",50},{"200 KiB",200}}) do
   press(choice[1])
   before = #steps
-  advance(.2, .01)
+  advance(.25, .01)
   assert(#steps > before and steps[#steps] == choice[2],
     "incorrect selected size: " .. choice[1])
 end
-assert(savedSettings == "v3 200 50\n")
+assert(savedSettings == "v3 200 200\n")
 
 -- Interval slider is exact and does not interpolate or create a busy loop.
-local periods = {0,10000,5000,3000,2000,1000,500,300,200,100,50}
+local periods = {0,30000,20000,10000,5000,3000,2000,1000,500,300,200}
 press("1 KiB")
 for index, ms in ipairs(periods) do
   setInterval(index)
@@ -169,7 +171,7 @@ end
 
 -- Repeated slow updates and expensive explicit steps must not silently
 -- suspend or retime manual maintenance.
-setInterval(8) -- 300ms
+setInterval(10) -- 300ms
 before = #steps
 advance(3, .047)
 assert(#steps - before >= 8, "slow frames inhibited manual cadence")
@@ -199,7 +201,7 @@ assert(fullCollections == 0, "forced full collection issued")
 -- Every successful step(0) still counts as a helper call; zero helper
 -- completed cycles does NOT mean zero natural GC cycles.
 setInterval(11)
-press("0 KiB")
+press("0 KiB (triggers GC step)")
 before = #steps
 advance(.3, .01)
 assert(#steps > before and steps[#steps] == 0)
@@ -212,8 +214,8 @@ load("v2 8192 30000 1\n")
 advance(1)
 output = draw()
 assert(output:find("Requested GC step argument: 200 KiB", 1, true))
-assert(output:find("Collection interval: 10000 ms", 1, true))
-assert(savedSettings == "v3 200 10000\n")
+assert(output:find("Collection interval: 30000 ms", 1, true))
+assert(savedSettings == "v3 200 30000\n")
 close()
 -- Persist the old user's manual OFF regardless of the obsolete auto flag.
 load("v2 50 0 1\n")
@@ -227,11 +229,25 @@ load("v3 0 1000\n")
 advance(3.2)
 assert(#steps >= 2 and steps[#steps] == 0)
 assert(savedSettings == "v3 0 1000\n")
+-- Removed V3 high-frequency presets migrate to the next slower choice.
+for _, removed in ipairs({50, 100}) do
+  load("v3 10 " .. removed .. "\n")
+  assert(savedSettings == "v3 10 200\n")
+  assert(draw():find("Collection interval: 200 ms", 1, true))
+  close()
+  advance(.25, .01)
+  assert(#steps == 1 and steps[1] == 10)
+end
+-- Current slower preferences are preserved without rewrite.
+load("v3 50 3000\n")
+assert(draw():find("Collection interval: 3000 ms", 1, true))
+assert(savedSettings == "v3 50 3000\n")
+close()
 -- Legacy 2-token preference preserves explicit OFF.
 load("70 0\n")
 advance(4)
-assert(savedSettings == "v3 50 0\n" and #steps == 0)
+assert(savedSettings == "v3 0 0\n" and #steps == 0)
 hooks.onShutdown()
 
 os, print, io = realOS, realPrint, realIO
-print("G-GC V12 manual controls, 0-KiB GC nudge, honest reporting, safe preferences, world guard PASS")
+print("G-GC V13 manual controls, 0-KiB GC nudge, honest reporting, safe preferences, world guard PASS")

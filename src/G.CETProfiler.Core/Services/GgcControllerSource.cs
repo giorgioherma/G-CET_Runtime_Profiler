@@ -100,7 +100,7 @@ internal static class GgcControllerSource
         {
             type = "GC_CONTROLLER",
             owner = "G-GC",
-            stage = "SELECTABLE_CADENCE_RUNTIME_V12",
+            stage = "SELECTABLE_CADENCE_RUNTIME_V13",
             runtimeUpgrade,
             files = new[] {RuntimePath, CalibrationPath},
             captureEvidence = "CURRENT_CAPTURE_AND_GENERATED_SOURCE_PROOF",
@@ -114,10 +114,10 @@ internal static class GgcControllerSource
             defaults.AppliedSemanticRules,
             defaults.AppliedGenericRules,
             defaults.CreditedOwners,
-            defaultStepKiB = 50,
-            defaultStepIntervalMs = 3000,
+            defaultStepKiB = 0,
+            defaultStepIntervalMs = 10000,
             selectableStepKiB = new[] { 0, 1, 10, 50, 200 },
-            selectableIntervalMs = new[] { 0, 10000, 5000, 3000, 2000, 1000, 500, 300, 200, 100, 50 },
+            selectableIntervalMs = new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200 },
             defaults.EstimateStatus,
             estimateModel = "CAPTURE_SCOPED_APPLIED_CALLBACK_SCOPE_V2_HEURISTIC",
             estimateConfidence = "UNVALIDATED_FORECAST_REQUIRES_POST_PASS_CAPTURE",
@@ -226,7 +226,7 @@ internal static class GgcControllerSource
             // the complete exact previously emitted source; any manual drift
             // refuses overwrite. All output still has one authoritative owner.
             var assembly = typeof(GgcControllerSource).Assembly;
-            foreach (var legacyVersion in new[] { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11" })
+            foreach (var legacyVersion in new[] { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12" })
             {
                 using var legacy = assembly.GetManifestResourceStream(
                     "GCETRuntimeProfiler.GgcGeneratedRuntime" + legacyVersion + ".reference.lua");
@@ -476,8 +476,8 @@ local function clamp(x, lo, hi)
 end
 
 local stepSizes = {0, 1, 10, 50, 200}
-local stepLabels = {"0 KiB", "1 KiB", "10 KiB", "50 KiB", "200 KiB"}
-local intervals = {0, 10000, 5000, 3000, 2000, 1000, 500, 300, 200, 100, 50}
+local stepLabels = {"0 KiB (triggers GC step)", "1 KiB", "10 KiB", "50 KiB", "200 KiB"}
+local intervals = {0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200}
 local function choiceIndex(values, value)
   for i = 1, #values do
     if values[i] == value then return i end
@@ -496,14 +496,14 @@ end
 local function safeMigratedInterval(value)
   if value == 0 then return 0 end
   -- Round old unsupported intervals upward (never more frequent) where
-  -- possible. Old 20s/30s choices use the new slowest 10s option.
+  -- possible. Removed 50ms/100ms preferences round to 200ms.
   for i = #intervals, 2, -1 do
     if intervals[i] >= value then return intervals[i] end
   end
   return intervals[2]
 end
 
-local manualKiB, manualIntervalMs = 50, 3000
+local manualKiB, manualIntervalMs = 0, 10000
 local settingsStatus = "defaults"
 local function savePreferences()
   local ok = pcall(function()
@@ -529,6 +529,13 @@ local function loadPreferences()
     settingsStatus = "restored"
     return
   end
+  -- Keep valid V3 size choices when migrating removed high-frequency intervals.
+  if choiceIndex(stepSizes, size) and (interval == 50 or interval == 100) then
+    manualKiB, manualIntervalMs = size, safeMigratedInterval(interval)
+    savePreferences()
+    settingsStatus = "v3 interval migrated"
+    return
+  end
   -- V2 had a third automatic-protection flag. Ignore it completely:
   -- workload-based inhibition is not part of G-GC any more.
   local oldSize, oldInterval = data:match("^v2%s+(%d+)%s+(%d+)%s+[01]%s*$")
@@ -545,7 +552,7 @@ local function loadPreferences()
   local percent, enabled = data:match("^(%d+)%s+([01])%s*$")
   percent = tonumber(percent)
   if percent and percent >= 0 and percent <= 100 then
-    manualIntervalMs = enabled == "1" and 3000 or 0
+    manualIntervalMs = enabled == "1" and 10000 or 0
     savePreferences()
     settingsStatus = "legacy preferences migrated"
   end

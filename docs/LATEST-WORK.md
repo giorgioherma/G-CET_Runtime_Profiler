@@ -193,3 +193,8 @@ Native location production adoption: extend its existing registration-demand gen
 ## Distribution provenance — 2026-11-30
 
 Added [component build provenance](BUILD-PROVENANCE.md) and README link to the exact GCO v1.2.7 #1165 archive, distinguishing historical/standalone package identity from integrated producer source and binaries. Documentation only; no native, managed, framework, version, stable release or CI trigger changes. The GCO-owned archive audit is separate; no runtime safety approval claimed.
+
+
+## 2026-12-01 — G-GC manual cadence V13
+
+Owner requested removal of 50/100ms and addition of 20/30s, default step(0) every 10s, zero-button explanation. Updated authoritative generated Lua, calibration metadata and manifest, existing executable Lua and source migration contracts. V12 exact migration reference embedded; valid saved choices and OFF preserved, obsolete rapid intervals mapped to 200ms. No native change, no GCO integration yet. Owner package CI automatically runs on this source commit; record actual result before integration.
