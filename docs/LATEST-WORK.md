@@ -198,3 +198,6 @@ Added [component build provenance](BUILD-PROVENANCE.md) and README link to the e
 ## 2026-12-01 — G-GC manual cadence V13
 
 Owner requested removal of 50/100ms and addition of 20/30s, default step(0) every 10s, zero-button explanation. Updated authoritative generated Lua, calibration metadata and manifest, existing executable Lua and source migration contracts. V12 exact migration reference embedded; valid saved choices and OFF preserved, obsolete rapid intervals mapped to 200ms. No native change, no GCO integration yet. Owner package CI automatically runs on this source commit; record actual result before integration.
+
+
+#2733 (46577047131) 5/6: build, native-read, deep reuse, evidence and untouched-source generation GREEN. G-GC Lua contract expected the first 10s call before the unchanged initial 0.75s valid-world sampling guard allowed it. Correct test timing to assert no early call and delivery at the guard-plus-cadence boundary; likewise validate newly migrated 200ms preferences after initial world admission. No runtime or native change. Next owner CI pending.

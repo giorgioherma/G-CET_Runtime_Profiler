@@ -115,11 +115,15 @@ assert(not output:find("Workload:", 1, true) and
   "obsolete workload or A/B UI is still displayed")
 close()
 local before = #steps
-advance(8.9)
+-- Cadence starts after the initial valid-world heap sample (0.76s
+-- with the mocked 20ms update), not when the Lua file is loaded.
+advance(9.7)
 assert(#steps == before, "default issued early step")
-advance(.3)
+advance(.2)
 assert(#steps == before + 1 and steps[#steps] == 0,
-  "0 KiB / 10 s default failed")
+  "0 KiB / 10 s default failed after initial gameplay sample")
+assert(stepTimes[#steps] >= 10.74 and stepTimes[#steps] <= 10.80,
+  "first default step did not honor the initial world guard and cadence")
 assert(savedSettings == nil, "default should not rewrite preferences")
 
 -- OFF is an interval, whereas size zero is an actual LuaJIT step request.
@@ -235,7 +239,9 @@ for _, removed in ipairs({50, 100}) do
   assert(savedSettings == "v3 10 200\n")
   assert(draw():find("Collection interval: 200 ms", 1, true))
   close()
-  advance(.25, .01)
+  advance(.90, .01)
+  assert(#steps == 0, "migrated cadence ignored initial world guard")
+  advance(.10, .01)
   assert(#steps == 1 and steps[1] == 10)
 end
 -- Current slower preferences are preserved without rewrite.
