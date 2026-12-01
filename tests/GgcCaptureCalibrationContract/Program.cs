@@ -383,7 +383,7 @@ try
           !threshold.Contains("defaultFrequencyMs") &&
           !threshold.Contains("estimatedGgcStartingCpuMsPerSecond") &&
           source.Contains("local stepSizes = {0, 1, 10, 50, 200}") &&
-          source.Contains("local intervals = {0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200}") &&
+          source.Contains("local intervals = {0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 200}") &&
           source.Contains("local manualKiB, manualIntervalMs = 0, 10000") &&
           source.Contains("pcall(collectgarbage, \"step\", manualKiB)") &&
           source.Contains("if manualIntervalMs == 0 then") &&
@@ -417,7 +417,7 @@ try
           doc.GetProperty("defaultStepKiB").GetInt32() == 0 &&
           doc.GetProperty("defaultStepIntervalMs").GetInt32() == 10000 &&
           doc.GetProperty("selectableStepKiB").EnumerateArray().Select(x => x.GetInt32()).SequenceEqual(new[] { 0, 1, 10, 50, 200 }) &&
-          doc.GetProperty("selectableIntervalMs").EnumerateArray().Select(x => x.GetInt32()).SequenceEqual(new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200 }) &&
+          doc.GetProperty("selectableIntervalMs").EnumerateArray().Select(x => x.GetInt32()).SequenceEqual(new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 200 }) &&
           !doc.TryGetProperty("defaultAutomaticWorkloadProtection", out _),
         "Pass manifest lacks verifiable per-rule savings evidence");
 
@@ -429,7 +429,7 @@ try
     }
     // Source-proven upgrade for all previously generated single-controller
     // versions, never marker-only trust or a second independent worker.
-    foreach(var version in new[]{"V1","V2","V3","V4","V5","V6","V7","V8","V9","V10","V11","V12"})
+    foreach(var version in new[]{"V1","V2","V3","V4","V5","V6","V7","V8","V9","V10","V11","V12","V13"})
     {
         using var stream=assembly.GetManifestResourceStream(
             "GCETRuntimeProfiler.GgcGeneratedRuntime"+version+".reference.lua");

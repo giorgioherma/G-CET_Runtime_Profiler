@@ -1,3 +1,7 @@
+## 2026-12-01 — G-GC V14
+
+Owner requested removal of 300ms (100ms already removed). Presets: OFF / 30s / 20s / 10s / 5s / 3s / 2s / 1s / 500ms / 200ms. Default 0 KiB / 10s unchanged. Existing saved 300ms choices migrate to 500ms, 50/100ms to 200ms; other choices preserved. V13 inert migration reference retained. No native or gameplay logic changes. CI pending.
+
 ## 2026-12-01 — G-GC V13 manual presets
 
 Owner-approved defaults: **0 KiB / 10s**. Step sizes remain 0, 1, 10, 50, 200 KiB; the zero button reads `0 KiB (triggers GC step)`. Interval presets: OFF / 30s / 20s / 10s / 5s / 3s / 2s / 1s / 500ms / 300ms / 200ms. Removed 100ms and 50ms. Existing supported saved choices and OFF are preserved; retired 50/100ms V3 choices migrate to 200ms without changing the saved size. Older V2 20/30s settings retain their actual interval. Fresh installs use the new defaults. Schema 4 and preference format V3 are unchanged. V12 runtime retained as an inert exact migration reference. No workload gating, native rebuild, other optimization change, or version bump. Source and manifest contracts updated; owner CI and gameplay validation pending.

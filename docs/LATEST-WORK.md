@@ -201,3 +201,8 @@ Owner requested removal of 50/100ms and addition of 20/30s, default step(0) ever
 
 
 #2733 (46577047131) 5/6: build, native-read, deep reuse, evidence and untouched-source generation GREEN. G-GC Lua contract expected the first 10s call before the unchanged initial 0.75s valid-world sampling guard allowed it. Correct test timing to assert no early call and delivery at the guard-plus-cadence boundary; likewise validate newly migrated 200ms preferences after initial world admission. No runtime or native change. Next owner CI pending.
+
+
+## G-GC V14 — interval refinement
+
+#2734 GREEN 6/6; V13 source and executable contracts passed. Owner requested removal of 300ms in addition to already removed 100ms. Updated current generator, metadata, runtime migration reference and exact preset/cadence tests. Saved 300ms choices round upward to 500ms. No new native source or version change. GCO #1166 already started with V13 before this request; V14 owner CI must pass before updating GCO again.

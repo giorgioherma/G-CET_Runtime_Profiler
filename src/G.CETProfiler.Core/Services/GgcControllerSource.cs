@@ -100,7 +100,7 @@ internal static class GgcControllerSource
         {
             type = "GC_CONTROLLER",
             owner = "G-GC",
-            stage = "SELECTABLE_CADENCE_RUNTIME_V13",
+            stage = "SELECTABLE_CADENCE_RUNTIME_V14",
             runtimeUpgrade,
             files = new[] {RuntimePath, CalibrationPath},
             captureEvidence = "CURRENT_CAPTURE_AND_GENERATED_SOURCE_PROOF",
@@ -117,7 +117,7 @@ internal static class GgcControllerSource
             defaultStepKiB = 0,
             defaultStepIntervalMs = 10000,
             selectableStepKiB = new[] { 0, 1, 10, 50, 200 },
-            selectableIntervalMs = new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200 },
+            selectableIntervalMs = new[] { 0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 200 },
             defaults.EstimateStatus,
             estimateModel = "CAPTURE_SCOPED_APPLIED_CALLBACK_SCOPE_V2_HEURISTIC",
             estimateConfidence = "UNVALIDATED_FORECAST_REQUIRES_POST_PASS_CAPTURE",
@@ -226,7 +226,7 @@ internal static class GgcControllerSource
             // the complete exact previously emitted source; any manual drift
             // refuses overwrite. All output still has one authoritative owner.
             var assembly = typeof(GgcControllerSource).Assembly;
-            foreach (var legacyVersion in new[] { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12" })
+            foreach (var legacyVersion in new[] { "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V12", "V13" })
             {
                 using var legacy = assembly.GetManifestResourceStream(
                     "GCETRuntimeProfiler.GgcGeneratedRuntime" + legacyVersion + ".reference.lua");
@@ -477,7 +477,7 @@ end
 
 local stepSizes = {0, 1, 10, 50, 200}
 local stepLabels = {"0 KiB (triggers GC step)", "1 KiB", "10 KiB", "50 KiB", "200 KiB"}
-local intervals = {0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 300, 200}
+local intervals = {0, 30000, 20000, 10000, 5000, 3000, 2000, 1000, 500, 200}
 local function choiceIndex(values, value)
   for i = 1, #values do
     if values[i] == value then return i end
@@ -496,7 +496,7 @@ end
 local function safeMigratedInterval(value)
   if value == 0 then return 0 end
   -- Round old unsupported intervals upward (never more frequent) where
-  -- possible. Removed 50ms/100ms preferences round to 200ms.
+  -- possible. Removed 50ms/100ms round to 200ms; 300ms to 500ms.
   for i = #intervals, 2, -1 do
     if intervals[i] >= value then return intervals[i] end
   end
@@ -530,7 +530,7 @@ local function loadPreferences()
     return
   end
   -- Keep valid V3 size choices when migrating removed high-frequency intervals.
-  if choiceIndex(stepSizes, size) and (interval == 50 or interval == 100) then
+  if choiceIndex(stepSizes, size) and (interval == 50 or interval == 100 or interval == 300) then
     manualKiB, manualIntervalMs = size, safeMigratedInterval(interval)
     savePreferences()
     settingsStatus = "v3 interval migrated"

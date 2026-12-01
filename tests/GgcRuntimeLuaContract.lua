@@ -102,7 +102,7 @@ load(nil)
 advance(1)
 local output = draw()
 assert(sliders["##Collection interval"].lo == 1 and
-       sliders["##Collection interval"].hi == 11,
+       sliders["##Collection interval"].hi == 10,
   "unexpected interval control range")
 assert(output:find("Collection interval: 10000 ms", 1, true),
   "default must be 10 seconds")
@@ -143,7 +143,7 @@ close()
 
 -- All five size choices pass exactly the requested KiB parameter,
 -- including zero. No additional / hidden adaptive collector.
-setInterval(11) -- 200ms
+setInterval(10) -- 200ms
 for _, choice in ipairs({{"0 KiB (triggers GC step)",0},{"1 KiB",1},{"10 KiB",10},
                         {"50 KiB",50},{"200 KiB",200}}) do
   press(choice[1])
@@ -155,7 +155,7 @@ end
 assert(savedSettings == "v3 200 200\n")
 
 -- Interval slider is exact and does not interpolate or create a busy loop.
-local periods = {0,30000,20000,10000,5000,3000,2000,1000,500,300,200}
+local periods = {0,30000,20000,10000,5000,3000,2000,1000,500,200}
 press("1 KiB")
 for index, ms in ipairs(periods) do
   setInterval(index)
@@ -175,7 +175,7 @@ end
 
 -- Repeated slow updates and expensive explicit steps must not silently
 -- suspend or retime manual maintenance.
-setInterval(10) -- 300ms
+setInterval(10) -- 200ms
 before = #steps
 advance(3, .047)
 assert(#steps - before >= 8, "slow frames inhibited manual cadence")
@@ -204,7 +204,7 @@ assert(fullCollections == 0, "forced full collection issued")
 
 -- Every successful step(0) still counts as a helper call; zero helper
 -- completed cycles does NOT mean zero natural GC cycles.
-setInterval(11)
+setInterval(10)
 press("0 KiB (triggers GC step)")
 before = #steps
 advance(.3, .01)
@@ -244,6 +244,15 @@ for _, removed in ipairs({50, 100}) do
   advance(.10, .01)
   assert(#steps == 1 and steps[1] == 10)
 end
+-- Removed 300ms must migrate to the next slower preset, not speed up.
+load("v3 10 300\n")
+assert(savedSettings == "v3 10 500\n")
+assert(draw():find("Collection interval: 500 ms", 1, true))
+close()
+advance(1.20, .01)
+assert(#steps == 0, "migrated 300ms preference issued an early call")
+advance(.10, .01)
+assert(#steps == 1 and steps[1] == 10)
 -- Current slower preferences are preserved without rewrite.
 load("v3 50 3000\n")
 assert(draw():find("Collection interval: 3000 ms", 1, true))
@@ -256,4 +265,4 @@ assert(savedSettings == "v3 0 0\n" and #steps == 0)
 hooks.onShutdown()
 
 os, print, io = realOS, realPrint, realIO
-print("G-GC V13 manual controls, 0-KiB GC nudge, honest reporting, safe preferences, world guard PASS")
+print("G-GC V14 manual controls, 0-KiB GC nudge, honest reporting, safe preferences, world guard PASS")
