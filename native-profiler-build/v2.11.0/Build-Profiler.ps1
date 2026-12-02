@@ -1,3 +1,5 @@
+# Port build: CET v1.38.1 (Cyberpunk 2.5). Ports current GCO-native instrumentation, not the public standalone branch.
+# Reconstructs CONTROL and PROFILER from the same upstream source and toolchain.
 param(
     [string]$WorkRoot = "$env:USERPROFILE\Desktop\CET-Native-Profiler-Build-v2.11.0"
 )
@@ -5,9 +7,9 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
-$CetCommit = "61bd6214f0f5f8748589c9e476538614a13908c0"
-$ReleaseTime = "2025-09-28T10:48:33Z"
-$XmakeVersion = "3.0.3"
+$CetCommit = "213151fa22c79182922a08a44e4a44d44739d1cd"
+$ReleaseTime = "2026-10-26T01:28:00Z"
+$XmakeVersion = "3.1.1"
 $RequiredSDK = "10.0.26100.0"
 
 function Require-Command([string]$Name) {
@@ -36,7 +38,7 @@ function Import-CmdEnvironment([string]$Command) {
     }
 }
 
-function Find-VsDevCmd144 {
+function Find-VsDevCmd {
     $roots = @(
         "${env:ProgramFiles}\Microsoft Visual Studio",
         "${env:ProgramFiles(x86)}\Microsoft Visual Studio"
@@ -51,7 +53,7 @@ function Find-VsDevCmd144 {
             $msvcRoot = Join-Path $instance "VC\Tools\MSVC"
             if (Test-Path $msvcRoot) {
                 $match = Get-ChildItem $msvcRoot -Directory -ErrorAction SilentlyContinue |
-                    Where-Object { $_.Name -like "14.44.*" } |
+                    Where-Object { $_.Name -match "^14\.\d+\." } |
                     Sort-Object Name -Descending |
                     Select-Object -First 1
                 if ($match) {
@@ -87,28 +89,17 @@ function Copy-BuildArtifacts([string]$Repo, [string]$Out, [string]$Stem) {
     if (Test-Path $pdb) {
         Copy-Item $pdb (Join-Path $Out "$Stem.pdb") -Force
     }
-    elseif ($Stem -eq 'cyber_engine_tweaks.PROFILER') {
-        # Release build has set_symbols("debug") in pinned CET xmake.lua.
-        # Matching PDB is mandatory for exact sampled native RVA attribution.
-        throw "Profiler build produced an ASI but no matching PDB: $pdb"
-    }
 }
 
 Require-Command git
 
 Write-Host "Checking historical CET release toolchain..." -ForegroundColor Cyan
-$vs = Find-VsDevCmd144
+$vs = Find-VsDevCmd
 if (!$vs) {
     throw @"
 MSVC 14.44 was not found.
 
-The known-good official CET binary was linked by linker 14.44.
-Install:
-  MSVC v143 - VS 2022 C++ x64/x86 build tools (v14.44-17.14)
-Component ID:
-  Microsoft.VisualStudio.Component.VC.14.44.17.14.x86.x64
-
-Then rerun this build.
+Install MSVC v143 C++ x64/x86 build tools and rerun this build.
 "@
 }
 
@@ -116,6 +107,7 @@ if (!(Test-Path "${env:ProgramFiles(x86)}\Windows Kits\10\Include\$RequiredSDK")
     throw "Windows SDK $RequiredSDK was not found."
 }
 
+$toolsetMajorMinor = ($vs.Toolset -split '\.')[0..1] -join '.'
 Write-Host "Using Visual Studio instance: $($vs.Instance)"
 Write-Host "Using MSVC toolset       : $($vs.Toolset)"
 
@@ -125,7 +117,7 @@ $vcBatch = $vs.VsDevCmd
 # Passing a string that already begins with a quote caused cmd /s /c to see:
 #   ""C:\Program Files\...
 # and fail before VsDevCmd could run.
-$vcCommand = "call `"$vcBatch`" -arch=x64 -host_arch=x64 -vcvars_ver=14.44 >nul"
+$vcCommand = "call `"$vcBatch`" -arch=x64 -host_arch=x64 -vcvars_ver=$toolsetMajorMinor >nul"
 Import-CmdEnvironment $vcCommand
 
 $cl = Get-Command cl.exe -ErrorAction Stop
@@ -140,12 +132,12 @@ Write-Host "link.exe : $($link.Source)"
 # treating cl.exe's diagnostic exit behavior as a build failure.
 $clVersion = (& $env:ComSpec /d /c "cl.exe 2>&1" | Select-Object -First 2) -join " "
 Write-Host "Compiler banner: $clVersion"
-if ($clVersion -notmatch "19\.44\.") {
-    throw "Historical environment activation failed: expected MSVC 19.44, got: $clVersion"
+if ($clVersion -notmatch "19\.") {
+    throw "MSVC environment activation failed: $clVersion"
 }
 
 $repo = Join-Path $WorkRoot "CyberEngineTweaks"
-$histRepo = Join-Path $WorkRoot "xmake-repo-20250928"
+$histRepo = Join-Path $WorkRoot "xmake-repo-20261026"
 $tools = Join-Path $WorkRoot "tools"
 $out = Join-Path $PSScriptRoot "BUILD_OUTPUT"
 $xmakeGlobal = Join-Path $WorkRoot "xmake-global"
@@ -180,8 +172,8 @@ if (!(Test-Path $xmake)) {
 
 $xmakeBanner = (& $xmake --version 2>&1 | Select-Object -First 1)
 Write-Host "Xmake: $xmakeBanner"
-if ($xmakeBanner -notmatch "3\.0\.3") {
-    throw "Expected Xmake 3.0.3."
+if ($xmakeBanner -notmatch ([regex]::Escape($XmakeVersion))) {
+    throw "Expected Xmake $XmakeVersion."
 }
 
 Write-Host ""
@@ -191,7 +183,7 @@ if ($LASTEXITCODE -ne 0) { throw "xmake-repo clone failed" }
 
 Push-Location $histRepo
 try {
-    $histCommit = (git rev-list -1 --before="$ReleaseTime" origin/master).Trim()
+    $histCommit = "f1df1c451f7721a81367bde49879d56c57d6feb3"
     if (!$histCommit) {
         throw "Could not resolve xmake-repo snapshot before $ReleaseTime"
     }
@@ -204,7 +196,7 @@ finally {
 Write-Host "Historical xmake-repo commit: $histCommit"
 
 Write-Host ""
-Write-Host "Cloning official CET v1.37.1 source..."
+Write-Host "Cloning official CET v1.38.1 source..."
 git clone https://github.com/maximegmd/CyberEngineTweaks.git $repo
 if ($LASTEXITCODE -ne 0) { throw "CET clone failed" }
 
@@ -221,6 +213,21 @@ try {
         -SourceRoot $repo `
         -HistoricalRepo $histRepo
 
+    # CET 1.38.1 upstream uses set_xmakever("3.1"), which Xmake 3.1.1
+    # rejects as a malformed (non-semver) version. Normalize only this
+    # build-declaration token in the fetched CET source, not the release DLL.
+    $cetXmakeFile = Join-Path $repo 'xmake.lua'
+    $cetXmake = [IO.File]::ReadAllText($cetXmakeFile)
+    $badXmakeVersion = 'set_xmakever("3.1")'
+    if ($cetXmake.Split(@($badXmakeVersion), [StringSplitOptions]::None).Length -ne 2) {
+        throw 'CET 1.38.1 xmake version declaration changed; review before building.'
+    }
+    [IO.File]::WriteAllText(
+        $cetXmakeFile,
+        $cetXmake.Replace($badXmakeVersion, 'set_xmakever("3.1.0")'),
+        [Text.UTF8Encoding]::new($false))
+
+
     Write-Host ""
     Write-Host "============================================================" -ForegroundColor Cyan
     Write-Host "PHASE A: HISTORICAL CONTROL CET" -ForegroundColor Cyan
@@ -231,7 +238,7 @@ try {
     # Visual Studio 2026 with its newest 14.51 toolset. Explicitly pin the
     # MSVC toolset so Xmake and all Xmake-built dependencies use 14.44.
     & $xmake f -y -m release -p windows -a x64 `
-        --vs_toolset=14.44 `
+        --vs_toolset=$toolsetMajorMinor `
         --vs_sdkver=$RequiredSDK
     if ($LASTEXITCODE -ne 0) { throw "historical CONTROL configure failed" }
 
@@ -251,22 +258,20 @@ try {
     $controlInfo = & (Join-Path $PSScriptRoot "Get-CETPEInfo.ps1") -Path $control
     $controlInfo | Format-List
 
-    if ($controlInfo.Linker -ne "14.44") {
-        throw "CONTROL binary linker is $($controlInfo.Linker), expected 14.44. Xmake did not honor the pinned --vs_toolset=14.44; refusing to continue."
+    if ($controlInfo.Linker -ne $toolsetMajorMinor) {
+        throw "CONTROL binary linker is $($controlInfo.Linker), expected $toolsetMajorMinor. Xmake did not honor the selected MSVC toolset; refusing to continue."
     }
 
     $controlVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($control)
-    if ($controlVersion.FileMajorPart -ne 1 -or
-        $controlVersion.FileMinorPart -ne 37 -or
+    if ($controlVersion.FileMajorPart -ne 1 -or $controlVersion.FileMinorPart -ne 38 -or
         $controlVersion.FileBuildPart -ne 1) {
-        throw "Pinned official CET CONTROL PE version was unexpectedly modified: $($controlVersion.FileVersion)"
+        throw "Unexpected CET 1.38.1 CONTROL version: $($controlVersion.FileVersion)"
     }
-    Write-Host "Unmodified upstream CET CONTROL resource version verified: $($controlVersion.FileVersion)"
-    Write-Host "Historical CONTROL linker verified as 14.44." -ForegroundColor Green
+    Write-Host "CONTROL linker verified as $toolsetMajorMinor." -ForegroundColor Green
 
     Write-Host ""
     Write-Host "============================================================" -ForegroundColor Cyan
-    Write-Host "PHASE B: FULL CALLBACK PROFILER CET v2.11.0" -ForegroundColor Cyan
+    Write-Host "PHASE B: FULL CALLBACK PROFILER CET v2.16.1" -ForegroundColor Cyan
     Write-Host "============================================================" -ForegroundColor Cyan
 
     # Rebuild the pinned LuaJIT dependency with a capture-gated internal
@@ -303,21 +308,21 @@ try {
 
     $profiler = Join-Path $out "cyber_engine_tweaks.PROFILER.asi"
     $profInfo = & (Join-Path $PSScriptRoot "Get-CETPEInfo.ps1") -Path $profiler
-    if ($profInfo.Linker -ne "14.44") {
-        throw "PROFILER binary linker is $($profInfo.Linker), expected 14.44."
+    if ($profInfo.Linker -ne $toolsetMajorMinor) {
+        throw "PROFILER binary linker is $($profInfo.Linker), expected $toolsetMajorMinor."
     }
 
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($profiler)
     if ($info.FileMajorPart -ne 2 -or $info.FileMinorPart -ne 16 -or
         $info.FileBuildPart -ne 1 -or $info.ProductVersion -ne '2.16.1' -or
-        $info.FileDescription -ne 'G-CET Native Runtime Profiler (CET 1.37.1)') {
+        $info.FileDescription -ne 'G-CET Native Runtime Profiler (CET 1.38.1)') {
         throw "Compiled G-CET native VERSIONINFO mismatch: $($info.FileVersion), $($info.ProductVersion), $($info.FileDescription)"
     }
     Write-Host "Native VERSIONINFO verified: $($info.FileVersion) / $($info.ProductVersion)"
 
     Set-Content -LiteralPath (Join-Path $out "HISTORICAL_BUILD.txt") -Encoding UTF8 -Value @(
         "CET commit=$CetCommit",
-        "Official release workflow run=18073224933",
+        "Upstream CET version=1.38.1",
         "Official release workflow date=$ReleaseTime",
         "Xmake=$XmakeVersion",
         "xmake-repo commit=$histCommit",

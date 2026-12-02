@@ -1,3 +1,4 @@
+# GCO CP2.5 isolated owner build. Historical script filename retained for existing contract paths.
 param(
     [Parameter(Mandatory=$true)]
     [string]$SourceRoot
@@ -87,7 +88,7 @@ finally {
     Pop-Location
 }
 
-$expectedHead = "61bd6214f0f5f8748589c9e476538614a13908c0"
+$expectedHead = "213151fa22c79182922a08a44e4a44d44739d1cd"
 if ($head -ne $expectedHead) {
     throw "Unexpected CET revision. Expected $expectedHead, got $head."
 }
@@ -114,7 +115,10 @@ Copy-Item `
 
 # v2.10.0 safety invariant: FunctionOverride::Context must remain exactly
 # upstream. The v2.8 crash was caused by invasive registration-time handling.
-$foHHashBefore = (Get-FileHash -Algorithm SHA256 $foH).Hash
+$foHContextBefore = [regex]::Match((Read-Utf8 $foH), 'struct Context\s*\{[\s\S]*?\};').Value
+if ([string]::IsNullOrWhiteSpace($foHContextBefore)) {
+    throw "Upstream FunctionOverride::Context missing before patch."
+}
 
 # --------------------------------------------------------------------------
 # ScriptContext.h
@@ -576,16 +580,26 @@ $1
 Replace-LiteralOnce `
     -Path $scriptingC `
     -Old @'
-void Scripting::TriggerOnUpdate(float aDeltaTime) const
+void Scripting::TriggerOnUpdate(float aDeltaTime)
 {
+    {
+        auto lockedState = GetLockedState();
+        m_override.ApplyPendingOverrides();
+    }
+
     m_store.TriggerOnUpdate(aDeltaTime);
 }
 '@ `
     -New @'
-void Scripting::TriggerOnUpdate(float aDeltaTime) const
+void Scripting::TriggerOnUpdate(float aDeltaTime)
 {
     CETRuntimeProfiler::Get().BeginGameFrame();
     CETRuntimeProfiler::BridgeScope ggcNativeBoundary(1, CETRuntimeProfiler::Get().IsCapturing());
+    {
+        auto lockedState = GetLockedState();
+        m_override.ApplyPendingOverrides();
+    }
+
     m_store.TriggerOnUpdate(aDeltaTime);
 }
 '@ `
@@ -761,6 +775,40 @@ Replace-LiteralOnce `
     -New "#include `"FunctionOverride.h`"`n#include `"CETRuntimeProfiler.h`"" `
     -Label "FunctionOverride profiler include"
 
+# CET 1.38.1 can defer hook registration. Carry the requested script type
+# through PendingOverride: native RTTI names may differ from Lua names.
+# The original Context structure (and its callback ABI) is preserved.
+Replace-LiteralOnce `
+    -Path $foH `
+    -Old 'std::string FullName;' `
+    -New "std::string FullName;`n        std::string RequestedTypeName;" `
+    -Label "Deferred request type field"
+Replace-LiteralOnce `
+    -Path $foH `
+    -Old 'RED4ext::CClass* apClassType, RED4ext::CClassFunction* apRealFunction, const std::string& acFullName, sol::protected_function aFunction, sol::environment aEnvironment,' `
+    -New 'RED4ext::CClass* apClassType, RED4ext::CClassFunction* apRealFunction, const std::string& acFullName, const std::string& acTypeName, sol::protected_function aFunction, sol::environment aEnvironment,' `
+    -Label "Deferred request type signature"
+Replace-LiteralOnce `
+    -Path $foC `
+    -Old 'ApplyOverride(pClassType, pRealFunction, acFullName, std::move(aFunction),' `
+    -New 'ApplyOverride(pClassType, pRealFunction, acFullName, acTypeName, std::move(aFunction),' `
+    -Label "Immediate hook type provenance"
+Replace-LiteralOnce `
+    -Path $foC `
+    -Old 'm_pending.push_back({pClassType, pRealFunction, acFullName, std::move(aFunction),' `
+    -New 'm_pending.push_back({pClassType, pRealFunction, acFullName, acTypeName, std::move(aFunction),' `
+    -Label "Deferred hook type provenance"
+Replace-LiteralOnce `
+    -Path $foC `
+    -Old 'pending.pClassType, pending.pRealFunction, pending.FullName, std::move(pending.Function),' `
+    -New 'pending.pClassType, pending.pRealFunction, pending.FullName, pending.RequestedTypeName, std::move(pending.Function),' `
+    -Label "Deferred hook type replay"
+Replace-LiteralOnce `
+    -Path $foC `
+    -Old 'RED4ext::CClass* pClassType, RED4ext::CClassFunction* pRealFunction, const std::string& acFullName, sol::protected_function aFunction, sol::environment aEnvironment,' `
+    -New 'RED4ext::CClass* pClassType, RED4ext::CClassFunction* pRealFunction, const std::string& acFullName, const std::string& acTypeName, sol::protected_function aFunction, sol::environment aEnvironment,' `
+    -Label "ApplyOverride source signature"
+
 # Add a tiny native-only resolver in the existing anonymous namespace.
 # Environment access is guarded by lua_state() and happens only at execution.
 Replace-RegexOnce `
@@ -781,30 +829,53 @@ CETRuntimeProfiler::Counter* ResolveProfilerCounter(
     if (!profiler.IsCapturing())
         return nullptr;
 
-    // Never push an environment whose reference has no Lua state.
-    if (!apContext->Environment.lua_state())
+    // Source ownership belongs to the Lua callback function itself. CET's
+    // sol::this_environment metadata can be a different/default environment
+    // when Observe/Override is invoked through pcall(), including delayed
+    // onInit registrations. The callback's Lua 5.1 function environment
+    // survives that indirection and contains the originating mod's __logger.
+    // Never inspect it at registration: only under CET's execution state lock.
+    if (!apContext->ScriptFunction.lua_state())
         return nullptr;
 
     std::string modName = "<unknown>";
+    const auto readOwner = [&](const sol::environment& env)
+    {
+        if (!env.valid() || !env.lua_state())
+            return;
+        const sol::object loggerObject = env["__logger"];
+        if (!loggerObject.valid() ||
+            !loggerObject.is<std::shared_ptr<spdlog::logger>>())
+            return;
+        const auto logger =
+            loggerObject.as<std::shared_ptr<spdlog::logger>>();
+        if (logger && !logger->name().empty())
+            modName = logger->name();
+    };
 
-    // This executes only from CET callback execution paths after
-    // GetLockedState() has established a live Lua state.
-    // Capture-on ownership lookup is diagnostic, not gameplay-critical.
-    // A live Lua state does not imply a valid __logger usertype.
     try
     {
-        const sol::object loggerObject = apContext->Environment["__logger"];
-        if (loggerObject.valid() &&
-            loggerObject.is<std::shared_ptr<spdlog::logger>>())
-        {
-            const auto logger = loggerObject.as<std::shared_ptr<spdlog::logger>>();
-            if (logger)
-                modName = logger->name();
-        }
+        const sol::environment functionEnvironment =
+            sol::get_environment(apContext->ScriptFunction);
+        readOwner(functionEnvironment);
     }
     catch (const std::exception&)
     {
-        // Continue with unknown owner; do not throw from instrumentation.
+        // Optional source metadata must not prevent an executing callback.
+    }
+
+    // Some CET-created callbacks do not carry a Lua-owned function
+    // environment. Retain the previously supported Context fallback.
+    if (modName == "<unknown>" && apContext->Environment.lua_state())
+    {
+        try
+        {
+            readOwner(apContext->Environment);
+        }
+        catch (const std::exception&)
+        {
+            // Preserve actual callback execution and report unknown owner.
+        }
     }
 
     auto* counter = profiler.ResolveCallback(apContext, modName);
@@ -1109,7 +1180,7 @@ Replace-LiteralOnce `
 
 # The official CET CONTROL is already compiled and staged unchanged.
 # Only the experimental profiler gets a distinct Windows PE VERSIONINFO.
-# Do NOT change CET_VERSION C++ macros or runtime compatibility (CET 1.37.1).
+# Do NOT change CET_VERSION C++ macros or runtime compatibility (CET 1.38.1).
 # Update both Xmake's original template and generated compiled resource;
 # reconfiguration must not silently replace the generated native identity.
 $gcetNativeVersion = '2.16.1'
@@ -1125,11 +1196,11 @@ foreach ($rcPath in @($rcTemplate, $rcGenerated)) {
         $expectedProduct = '$' + '{CET_VERSION_FULL}'
     }
     else {
-        $expectedNumeric = '1,37,1,0'
-        $expectedFile = '1.37.1'
+        $expectedNumeric = '1,38,1,0'
+        $expectedFile = '1.38.1'
         $productMatch = [regex]::Matches((Read-Utf8 $rcPath), '(?m)^\s*VALUE\s+"ProductVersion",\s+"([^"]+)"\s*$')
         if ($productMatch.Count -ne 1 -or
-            $productMatch[0].Groups[1].Value -notmatch '^(?:v)?1\.37\.1(?:-\d+-g[0-9a-f]+)?\s+\[[^\]]+\]$') {
+            $productMatch[0].Groups[1].Value -notmatch '^(?:v)?1\.38\.1(?:-\d+-g[0-9a-f]+)?\s+\[[^\]]+\]$') {
             throw "Unexpected pinned CET generated ProductVersion: $rcPath"
         }
         $expectedProduct = $productMatch[0].Groups[1].Value
@@ -1139,15 +1210,18 @@ foreach ($rcPath in @($rcTemplate, $rcGenerated)) {
     }
     Replace-RegexOnce -Path $rcPath -Pattern ('(?m)^(\s*VALUE\s+"FileVersion",\s+)"' + [regex]::Escape($expectedFile) + '"\s*$') -Replacement ('$1' + '"2.16.1.0"') -Label "Native FileVersion string $rcPath"
     Replace-RegexOnce -Path $rcPath -Pattern ('(?m)^(\s*VALUE\s+"ProductVersion",\s+)"' + [regex]::Escape($expectedProduct) + '"\s*$') -Replacement ('$1' + '"2.16.1"') -Label "Native ProductVersion string $rcPath"
-    Replace-RegexOnce -Path $rcPath -Pattern '(?m)^(\s*VALUE\s+"FileDescription",\s+)"[^"]*"\s*$' -Replacement ('$1' + '"G-CET Native Runtime Profiler (CET 1.37.1)"') -Label "Native FileDescription $rcPath"
+    Replace-RegexOnce -Path $rcPath -Pattern '(?m)^(\s*VALUE\s+"FileDescription",\s+)"[^"]*"\s*$' -Replacement ('$1' + '"G-CET Native Runtime Profiler (CET 1.38.1)"') -Label "Native FileDescription $rcPath"
     Replace-RegexOnce -Path $rcPath -Pattern '(?m)^(\s*VALUE\s+"ProductName",\s+)"[^"]*"\s*$' -Replacement ('$1' + '"G-CET Native Runtime Profiler"') -Label "Native ProductName $rcPath"
 }
-Write-Host "Experimental G-CET native VERSIONINFO $gcetNativeVersion; CET runtime 1.37.1 unchanged"
+Write-Host "Experimental G-CET native VERSIONINFO $gcetNativeVersion; CET runtime 1.38.1 unchanged"
 
 # Hard safety checks.
-$foHHashAfter = (Get-FileHash -Algorithm SHA256 $foH).Hash
-if ($foHHashAfter -ne $foHHashBefore) {
-    throw "v2.10.0 safety failure: FunctionOverride.h was modified."
+$foHContextAfter = [regex]::Match((Read-Utf8 $foH), 'struct Context\s*\{[\s\S]*?\};').Value
+if ($foHContextAfter -ne $foHContextBefore) {
+    throw "CET 1.38.1 safety failure: FunctionOverride::Context changed."
+}
+if (-not (Read-Utf8 $foH).Contains('std::string RequestedTypeName;')) {
+    throw "CET 1.38.1 deferred callback class provenance missing."
 }
 
 $foCText = Read-Utf8 $foC
@@ -1204,7 +1278,7 @@ foreach ($marker in @(
 }
 
 Write-Host ""
-Write-Host "CET v1.37.1 FULL CALLBACK profiler v2.11.0 patch applied successfully." -ForegroundColor Green
+Write-Host "CET v1.38.1 FULL CALLBACK profiler v2.16.1 patch applied successfully." -ForegroundColor Green
 Write-Host "Validated source commit: $expectedHead"
 Write-Host "Coverage: events + Observe + ObserveAfter + Override" -ForegroundColor Green
 Write-Host "FunctionOverride::Context: VERIFIED UNCHANGED" -ForegroundColor Green

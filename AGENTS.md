@@ -1,3 +1,7 @@
+# CP2.5 isolated owner scope
+
+For this branch only, use GCO dev/cp25-compatibility as the authoritative cross-component assignment. Native owner implementation stays here. Do not modify the public 2.5 port or production branch. Only explicit .ci/checkpoints/cp25-native.txt requests native builds. No standalone DLL delivery for this milestone; deliver only through validated integrated GCO package.
+
 # G-CET engineering rules
 
 ## Authority and startup
