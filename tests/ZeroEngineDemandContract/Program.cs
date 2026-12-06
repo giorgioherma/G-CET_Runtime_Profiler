@@ -333,6 +333,10 @@ function Engine.Update(player)
 end
 return Engine
 """;
+    // Explicit LF stock fixture; the mixed-EOL test below must not depend
+    // on the Windows checkout raw-string newline convention.
+    sharedHost=sharedHost.Replace("\r\n","\n",StringComparison.Ordinal);
+    if(!privateSource)sharedModule=sharedModule.Replace("\r\n","\n",StringComparison.Ordinal);
     Check(ZeroEngineDemandSource.TrySharedDerivedProviders(sharedModule,sharedHost,out var sd,out var sh,out var sg)
         && sg.OrderBy(x=>x).SequenceEqual(sharedGetterNames.OrderBy(x=>x)), "shared derived stable getter proof");
     Check(ZeroEngineDemandSource.TrySharedDerivedProviders(sd,sh,out var sdRepeat,out var shRepeat,out _)&&

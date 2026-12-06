@@ -31,7 +31,7 @@ Game={
 if scenario~="missing-after" then
     Game.GCETObserverPrepareAfterLane=function(klass,method)
         assert(klass=="PlayerPuppet" and method=="OnAction")
-        prepares=prepares+1;return 17
+        prepares=prepares+1;return scenario=="prepare-refused" and 0 or 17
     end
 end
 local router=assert(dofile(root.."/init.lua"))
@@ -64,6 +64,8 @@ ah.Pause();tick();fire()
 assert(a==1 and b==3,"Before remains active while After dormant")
 if scenario=="complete" then
     assert(prepares==1 and binds==1 and sets==1 and asleep.after,"After exact bind/sleep")
+elseif scenario=="prepare-refused" then
+    assert(prepares==1 and binds==0 and sets==0 and not asleep.after,"native After refusal keeps CET stock")
 else
     assert(prepares==0 and binds==0 and sets==0 and not asleep.after,"older ABI remains stock")
 end
@@ -76,4 +78,7 @@ extra.Cancel();fire();assert(a==12 and b==6,"last After subscriber sleeps")
 ah.Resume();fire();assert(a==13 and b==7,"After wake")
 assert(registrations==1,"no duplicate CET registration")
 if scenario=="complete" then assert(prepares==1 and binds==1 and sets==4,"only demand transitions cross") end
+if scenario=="prepare-refused" then
+    tick();assert(prepares==1 and binds==0 and sets==0,"refused After lane never retries or claims a ticket")
+end
 print("Generated After router "..scenario.." PASS")

@@ -21,7 +21,9 @@ function ObserveAfter(klass,method,fn)register("after",klass,method,fn)end
 function hit(name)hits[name]=hits[name]+1 end
 CName={new=function(x)return x end}
 local function prepare(phase,klass,method)
-    nextTicket=nextTicket+1;prepares=prepares+1
+    prepares=prepares+1
+    if scenario=="prepare-refused" then return 0 end
+    nextTicket=nextTicket+1
     tickets[nextTicket]={phase=phase,klass=klass,method=method}
     return nextTicket
 end
@@ -81,6 +83,25 @@ if scenario=="missing-native" then
 end
 assert(update and prepares==0)
 update(1/60);pair()
+if scenario=="prepare-refused" then
+    assert(prepares==2 and binds==0 and transitions==0 and next(tickets)==nil and next(handles)==nil,
+        "both initially dormant phases explicitly refused")
+    assert(not observers[1].asleep and not observers[2].asleep and hits.before==0 and hits.after==0)
+    fire(4,true);pair()
+    assert(hits.before==1 and hits.after==1 and hits.inverse==2,"original writer and both callback phases preserved")
+    update(1/60);pair()
+    assert(prepares==3 and binds==0 and hits.before==2 and hits.after==2,"inverse lane refusal")
+    fire(4,false);pair()
+    assert(hits.before==2 and hits.after==2 and hits.inverse==3,"opposite condition still delivers")
+    fire(4,true);pair()
+    assert(hits.before==3 and hits.after==3)
+    for i=1,10 do update(1/60);pair() end
+    assert(prepares==3 and binds==0 and transitions==0 and foreign==16,
+        "refused lanes never retry or skip foreign delivery")
+    for _,fn in ipairs(shutdown)do fn()end
+    assert(next(handles)==nil and not observers[1].asleep and not observers[2].asleep and not observers[3].asleep)
+    print("Generated scalar Before/After exact native refusal PASS");return
+end
 assert(observers[1].asleep,"Before should bind and sleep")
 assert((not not observers[2].asleep)==(scenario~="missing-after"),"independent After capability")
 assert(binds==(scenario=="missing-after" and 1 or 2),"exact initial bindings")

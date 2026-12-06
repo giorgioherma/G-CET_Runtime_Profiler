@@ -22,7 +22,7 @@ Game={
     GCETObserverPrepare=function()error("legacy prepare")end,
     GCETObserverBind=function()error("legacy bind")end,
     GCETObserverPrepareLane=function(c,m)
-        assert(c=="ArbitraryClass" and m=="Event");prepared=true;return 13
+        assert(c=="ArbitraryClass" and m=="Event");prepared=true;return scenario=="prepare-refused" and 0 or 13
     end,
     GCETObserverBindLane=function(t)assert(t==13);bound=true;return 17 end,
     GCETObserverCancelLane=function()return true end,
@@ -53,6 +53,16 @@ if scenario=="missing-native" then
 end
 assert(update and not prepared,"one cold scheduler activation")
 update(1/60);assert(prepared)
+if scenario=="prepare-refused" then
+    fire();assert(not bound and not asleep and hits==1 and transitions==0)
+    mod.setFar(true);fire();assert(hits==2 and not asleep,"original wake and callback preserved")
+    mod.setFar(false);fire();assert(hits==2 and not asleep,"original guard still applies")
+    mod.setFar(true);fire();assert(hits==3 and not asleep)
+    for i=1,10 do update(1/60) end
+    for _,fn in ipairs(shutdown) do fn() end
+    assert(not bound and transitions==0,"refused lane never binds or suppresses dispatch")
+    print("Generated direct guard explicit prepare refusal PASS");return
+end
 fire();assert(bound and asleep and hits==1 and transitions==1,"original callback binds and sleeps")
 local last=entries
 for i=1,5 do fire() end
