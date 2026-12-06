@@ -340,6 +340,14 @@ end
         if(origin.Count==0)return false;
         var last=origin[^1];
         var between=code[(last.Index+last.Length)..at];
+        return StableLocalScope(between,name);
+    }
+
+    // Shared proof: an intervening balanced closure or producer declaration
+    // may not shadow, reassign or capture the binding.
+    private static bool StableLocalScope(string between,string name)
+    {
+        var id=Regex.Escape(name);
         if(Regex.IsMatch(between,@"\bgoto\b|::|(?<![\w.])"+id+
             @"\s*(?:,\s*[A-Za-z_]\w*)*\s*=(?!=)|\b(?:local|for)\s+(?:[A-Za-z_]\w*\s*,\s*)*"+id+@"\b"))return false;
         var stack=new Stack<(string Kind,int Start)>();
@@ -2049,8 +2057,21 @@ end
             if(Regex.IsMatch(WithoutLuaTrivia(candidate),@"\blocal\s+__gcetProviderSessionLoaded\b")||
                !BeforeLine(ref candidate,frameAnchor,ProviderSessionLocal))return false;
         }
-        else if(Count(candidate,ProviderSessionLocal)!=1||
-            !Proof(candidate).Contains(ProviderSessionLocal+"\n"+frameAnchor,StringComparison.Ordinal))return false;
+        else
+        {
+            // Framework composition inserts demand/pose helpers at the
+            // UpdateFrame anchor after the lifetime owner has been staged.
+            // The declaration must dominate that anchor in the SAME lexical
+            // scope, not necessarily be its immediately preceding line.
+            var declaration=Regex.Matches(candidate,@"(?m)^"+Regex.Escape(ProviderSessionLocal)+@"[ \t]*(?=\r*$)");
+            var currentFrame=Regex.Matches(candidate,@"(?m)^local function UpdateFrame\([A-Za-z_]\w*\)[ \t]*(?=\r*$)");
+            const string binding="__gcetProviderSessionLoaded";
+            if(Count(candidate,ProviderSessionLocal)!=1||declaration.Count!=1||currentFrame.Count!=1||
+               declaration[0].Index+declaration[0].Length>currentFrame[0].Index||
+               Regex.Matches(WithoutLuaTrivia(candidate),@"\blocal\s+__gcetProviderSessionLoaded\b").Count!=1)return false;
+            var between=WithoutLuaTrivia(candidate[(declaration[0].Index+declaration[0].Length)..currentFrame[0].Index]);
+            if(Regex.IsMatch(between,@"\b__gcetProviderSessionLoaded\b")||!StableLocalScope(between,binding))return false;
+        }
         if(!EnsureAfter("isSessionLoaded = liveLoaded",
                 "if __gcetProviderSessionLoaded ~= liveLoaded then Engine.__gcetObserveProviderSession(liveLoaded) end")||
            !EnsureAfter("local loaded = state.isLoaded","Engine.__gcetObserveProviderSession(loaded)")||
@@ -2061,11 +2082,19 @@ end
         next=candidate;return true;
     }
 
-    internal static int TryStageSharedProviderLifecycle(ref FixedZeroEngineBuild framework,List<object> manifest)
+    internal static bool CanStageSharedProviderLifecycle(FixedZeroEngineBuild? framework) =>
+        framework is not null && framework.Files.TryGetValue(InitPath,out var bytes) &&
+        TrySharedProviderLifecycle(Encoding.UTF8.GetString(bytes),out _);
+
+    internal static int TryStageSharedProviderLifecycle(ref FixedZeroEngineBuild framework,List<object> manifest,
+        out bool lifetimeProven)
     {
+        lifetimeProven=false;
         if(!framework.Files.TryGetValue(InitPath,out var bytes))return 0;
         var source=Encoding.UTF8.GetString(bytes);
-        if(!TrySharedProviderLifecycle(source,out var next)||next==source)return 0;
+        if(!TrySharedProviderLifecycle(source,out var next))return 0;
+        lifetimeProven=true;
+        if(next==source)return 0;
         var files=framework.Files.ToDictionary(p=>p.Key,p=>p.Value,StringComparer.OrdinalIgnoreCase);
         files[InitPath]=Encoding.UTF8.GetBytes(next);
         framework=framework with{Files=files,FixedInitSha256=Convert.ToHexString(
@@ -2232,6 +2261,7 @@ end
         if(!File.Exists(path)||!framework.Files.TryGetValue(InitPath,out var hb))return 0;
         var module=Encoding.UTF8.GetString(staged.TryGetValue(relative,out var pb)?pb:File.ReadAllBytes(path));
         var host=Encoding.UTF8.GetString(hb);
+        if(!TrySharedProviderLifecycle(host,out var protectedHost)||protectedHost!=host)return 0;
         if(!TrySharedDerivedProviders(module,host,out var mn,out var hn,out var getters)||
            (module==mn&&host==hn))return 0;
         if(module!=mn){

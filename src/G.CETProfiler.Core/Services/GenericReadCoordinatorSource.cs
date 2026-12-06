@@ -27,8 +27,14 @@ internal static class GenericReadCoordinatorSource
     internal static int TryStage(string modsRoot,
         Dictionary<string,byte[]> staged,
         Dictionary<string,int> counts,List<object> transforms,List<object> skips,
-        Func<string,IEnumerable<string>> headerForProvider)
+        Func<string,IEnumerable<string>> headerForProvider) =>
+        TryStageWithAdmission(modsRoot,staged,counts,transforms,skips,true,headerForProvider);
+
+    internal static int TryStageWithAdmission(string modsRoot,
+        Dictionary<string,byte[]> staged,Dictionary<string,int> counts,List<object> transforms,List<object> skips,
+        bool lifetimeProven,Func<string,IEnumerable<string>> headerForProvider)
     {
+        var admitted=SharedProviderCatalog.AdmittedGetters(lifetimeProven);
         var root=Path.GetFullPath(modsRoot);
         var result=0;
         foreach(var file in Directory.EnumerateFiles(root,"*.lua",SearchOption.AllDirectories)
@@ -61,7 +67,7 @@ internal static class GenericReadCoordinatorSource
             // Move the source-proven fallbacks into our existing per-file
             // coordinator before NativeReadReuseSource stages anything.
             var sourceGetterOperations = !marked
-                ? NativeReadReuseSource.FindOperations(source)
+                ? NativeReadReuseSource.FindOperations(source).Where(x=>admitted.Contains(x.Getter)).ToArray()
                 : Array.Empty<NativeReadReuseSource.Operation>();
             var hasAuthorGetters=!marked && sourceGetterOperations.Length>0;
             // Many independent lazy provider caches constitute substantial
@@ -85,7 +91,7 @@ internal static class GenericReadCoordinatorSource
                 currentProviderFamilies.Count>=substantialProviderBundleMinimum;
             var projectedOverflow=false;
             if(!marked && sourcePeak<197 && (hasProvider||hasAuthorGetters) &&
-               NativeReadReuseSource.TryTransform(source,headerForProvider,
+               NativeReadReuseSource.TryTransformSelected(source,headerForProvider,admitted,
                    out var projected,out var operations) &&
                operations.Length>0)
                 projectedOverflow=LuaLocalBudgetAnalyzer.Analyze(projected)
@@ -95,7 +101,7 @@ internal static class GenericReadCoordinatorSource
                 continue;
             if(!marked && !hasProvider && !englishOnly && !hasAuthorGetters)
                 continue;
-            if(!TryRewrite(root,rel,source,staged,headerForProvider,
+            if(!TryRewriteWithAdmission(root,rel,source,staged,headerForProvider,lifetimeProven,
                 out var rewritten,out var worker,out var workerRel,
                 out var oldLocals,out var newLocals,out var occurrences,out var reason))
             {
@@ -243,6 +249,13 @@ internal static class GenericReadCoordinatorSource
     internal static bool TryRewrite(string modsRoot,string relative,string input,
         Dictionary<string,byte[]> staged,Func<string,IEnumerable<string>> headers,
         out string output,out string worker,out string workerRel,
+        out int oldPeak,out int newPeak,out int rewrittenCalls,out string? reason) =>
+        TryRewriteWithAdmission(modsRoot,relative,input,staged,headers,true,
+            out output,out worker,out workerRel,out oldPeak,out newPeak,out rewrittenCalls,out reason);
+
+    internal static bool TryRewriteWithAdmission(string modsRoot,string relative,string input,
+        Dictionary<string,byte[]> staged,Func<string,IEnumerable<string>> headers,bool lifetimeProven,
+        out string output,out string worker,out string workerRel,
         out int oldPeak,out int newPeak,out int rewrittenCalls,out string? reason)
     {
         output=input;worker="";reason=null;rewrittenCalls=0;
@@ -307,6 +320,8 @@ internal static class GenericReadCoordinatorSource
                 {
                     if(!SharedProviderCatalog.ByGetter.TryGetValue(getter,out var provider))
                     {reason="Missing worker: unknown getter "+getter;return false;}
+                    if(!SharedProviderCatalog.CanAdopt(provider.Provider,lifetimeProven))
+                    {reason="Missing worker: PROVIDER_LIFETIME_UNPROVEN for "+getter;return false;}
                     var block=string.Join("\n",headers(provider.Provider)).TrimEnd('\n','\r');
                     if(block.Length==0||!TryFindProviderBlock(block,provider.Provider,getter,block,
                         out var reviewed,out _))
@@ -381,7 +396,8 @@ internal static class GenericReadCoordinatorSource
         {reason="Game facade is shadowed; native getter ownership uncertain.";return false;}
 
         var calls=GameGetter.Matches(lex).Cast<Match>()
-            .Where(m=>SharedProviderCatalog.ByGetter.ContainsKey(m.Groups["getter"].Value))
+            .Where(m=>SharedProviderCatalog.ByGetter.TryGetValue(m.Groups["getter"].Value,out var p) &&
+                SharedProviderCatalog.CanAdopt(p.Provider,lifetimeProven))
             .ToArray();
         foreach(var getter in calls.Select(m=>m.Groups["getter"].Value).Distinct())
         {
@@ -391,6 +407,7 @@ internal static class GenericReadCoordinatorSource
             if(block.Length==0){reason="Missing 0-Engine fallback for "+getter;return false;}
             functions.Add(getter,block);
         }
+        if(!lifetimeProven && functions.Count==0)return false;
         var substitutions=new List<(int Index,int Length,string Value)>();
         foreach(var m in calls)
             substitutions.Add((m.Index,m.Length,Alias+"."+m.Groups["getter"].Value+"()"));

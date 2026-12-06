@@ -15,15 +15,19 @@ internal sealed class EffectiveRuntimeView
     internal string? FrameworkError { get; }
     internal bool HasFramework => Framework is not null;
     internal bool HasNative => Native is not null;
+    internal bool HasSharedProviderLifetime { get; }
 
     private EffectiveRuntimeView(
         FixedZeroEngineBuild? framework,
         NativeRuntimeBundle? native,
         string? frameworkError)
     {
-        Framework = framework;
+        // A prepared projection that failed verification is not an admitted framework.
+        Framework = frameworkError is null ? framework : null;
         Native = native;
         FrameworkError = frameworkError;
+        HasSharedProviderLifetime = frameworkError is null &&
+            ZeroEngineDemandSource.CanStageSharedProviderLifecycle(framework);
     }
 
     internal static EffectiveRuntimeView Build(string modsRoot)
@@ -69,6 +73,7 @@ internal sealed class EffectiveRuntimeView
         projectedFrameworkCountsAsAlreadyOptimized = false,
         profilerInstallOrRestoreModified = false,
         frameworkReady = HasFramework,
+        sharedProviderLifetimeProven = HasSharedProviderLifetime,
         frameworkMode = Framework?.LiveState,
         frameworkError = FrameworkError,
         projectedFrameworkFiles = Framework?.Files.Keys
@@ -107,12 +112,19 @@ internal sealed class EffectiveRuntimeView
             throw new InvalidOperationException(
                 "Projected namespaced G-CET Scheduler dependency is absent.");
 
-        foreach (var rootName in new[] {
-            "0-Engine/modules/Scheduler.lua",
-            "0-Engine/modules/ActionRouter.lua"
-        })
-            if (framework.Files.ContainsKey(rootName))
-                throw new InvalidOperationException(
-                    "Resolver must not deploy upstream-named module: " + rootName);
+        // The source-proven fixed runtime deliberately publishes the one
+        // canonical root alias. Structural/foreign hosts keep their author
+        // modules. Never admit a different root Scheduler or ActionRouter.
+        const string rootScheduler = "0-Engine/modules/Scheduler.lua";
+        if (framework.Files.TryGetValue(rootScheduler, out var alias) &&
+            (!(framework.LiveState is "SOURCE_PROVEN_GCET_RUNTIME" or
+                "PROFILER_MANAGED_SOURCE_PROVEN_GCET_RUNTIME") ||
+             !alias.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(FixedZeroEngineRuntime.CanonicalSchedulerAlias))))
+            throw new InvalidOperationException(
+                "Resolver must not deploy upstream-named module: " + rootScheduler);
+        const string rootRouter = "0-Engine/modules/ActionRouter.lua";
+        if (framework.Files.ContainsKey(rootRouter))
+            throw new InvalidOperationException(
+                "Resolver must not deploy upstream-named module: " + rootRouter);
     }
 }

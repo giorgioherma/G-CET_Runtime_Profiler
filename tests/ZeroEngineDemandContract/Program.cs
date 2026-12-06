@@ -5,6 +5,22 @@ static void Check(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
 }
+// Check the actual emitted router against both existing native demand
+// mirrors. Their independent lifecycle and structural proofs must survive.
+if (args.Length == 3 && args[0] == "--adaptive-action-native")
+{
+    var source = File.ReadAllText(args[1]);
+    Check(ZeroEngineObserverDemandSource.TryRouter(source, out var before),
+        "Adaptive router must retain native Before admission");
+    Check(ZeroEngineObserverDemandSource.TryAfterRouter(before, out var both),
+        "Adaptive router must retain native After admission");
+    Check(ZeroEngineObserverDemandSource.TryRouter(both, out var repeatBefore) && repeatBefore == both &&
+          ZeroEngineObserverDemandSource.TryAfterRouter(both, out var repeatAfter) && repeatAfter == both,
+        "Adaptive router must retain independent native phase idempotence");
+    File.WriteAllText(args[2], both, new UTF8Encoding(false));
+    Console.WriteLine("PASS adaptive router native Before/After composition and idempotence");
+    return;
+}
 // Audit the winning, fully composed generation, not capture inventory
 // or the staged overlay alone. Reuse the production exact-length Lua mask.
 // These are source sites, NOT runtime registrations, active lanes or savings.
@@ -177,6 +193,7 @@ return SpatialHash
     var moduleDir = Path.Combine(root, "0-Engine", "modules");
     Directory.CreateDirectory(moduleDir);
     var privateSource = args.Length == 2 && args[0] == "--stock";
+    var providerLifetimeOnly = args.Length == 1 && args[0] == "--provider-lifetime";
     if (privateSource)
     {
         var author = Path.GetFullPath(args[1]);
@@ -320,6 +337,19 @@ return Engine
         && sg.OrderBy(x=>x).SequenceEqual(sharedGetterNames.OrderBy(x=>x)), "shared derived stable getter proof");
     Check(ZeroEngineDemandSource.TrySharedDerivedProviders(sd,sh,out var sdRepeat,out var shRepeat,out _)&&
         sd==sdRepeat&&sh==shRepeat,"shared derived repeated generation");
+    // Mixed newline/trivia is valid author source and must not cause another
+    // transform. The complete binding is already at its proven init site.
+    var mixedSharedHost=sh.Replace("local Engine = {}\n","local Engine = {}\r\n",StringComparison.Ordinal);
+    Check(mixedSharedHost!=sh&&ZeroEngineDemandSource.TrySharedDerivedProviders(sd,mixedSharedHost,
+        out var mixedModule,out var mixedHost,out _)&&mixedModule==sd&&mixedHost==mixedSharedHost,
+        "shared derived complete mixed-EOL host must remain byte-identical");
+    var partialBinding=sh.Replace("        GetCameraSystem = Engine.GetCameraSystem,\n","",StringComparison.Ordinal);
+    Check(partialBinding!=sh&&ZeroEngineDemandSource.TrySharedDerivedProviders(sd,partialBinding,
+        out var fixedModule,out var fixedHost,out _)&&fixedModule==sd&&fixedHost==sh,
+        "shared derived missing binding entry completed");
+    var extraAlias=sh.Replace("return Engine","DerivedState.__gcetSetSharedProviders({})\nreturn Engine",StringComparison.Ordinal);
+    Check(!ZeroEngineDemandSource.TrySharedDerivedProviders(sd,extraAlias,out _,out _,out _),
+        "shared derived custom setter use must be refused");
     Check(ZeroEngineDemandSource.TrySharedDerivedProviders(sharedModule,sh,out var sdPartial,out var shPartial,out _)&&
         sd==sdPartial&&sh==shPartial,"shared derived host-only partial");
     Check(ZeroEngineDemandSource.TrySharedDerivedProviders(sd,sharedHost,out sdPartial,out shPartial,out _)&&
@@ -330,7 +360,7 @@ return Engine
         "independent provider refusal must not reject all other dependencies");
     Check(!ZeroEngineDemandSource.TrySharedDerivedProviders("local Game = {}\n"+sharedModule,sharedHost,out _,out _,out _),
         "shadowed Game refused");
-    if(!privateSource)
+    if(!privateSource && !providerLifetimeOnly)
     {
         File.WriteAllText(Path.Combine(root,"shared-stock-module.lua"),sharedModule);
         File.WriteAllText(Path.Combine(root,"shared-generated-module.lua"),sd);
@@ -384,10 +414,46 @@ end)
 Engine.Tick=UpdateFrame
 return Engine
 """);
+    sessionHost=sessionHost.Replace("\r\n","\n",StringComparison.Ordinal);
     Check(ZeroEngineDemandSource.TrySharedProviderLifecycle(sessionHost,out var sessionNext)&&sessionNext!=sessionHost,
         "canonical shared-provider session lifetime");
     Check(ZeroEngineDemandSource.TrySharedProviderLifecycle(sessionNext,out var sessionAgain)&&sessionAgain==sessionNext,
         "provider session repeat");
+    // Real pose generator interposes a top-level helper at UpdateFrame;
+    // a demand declaration can also occupy that gap. The provider owner
+    // remains in the same scope, and repetition must preserve every byte.
+    var poseSession=sessionHost.Replace("isSessionLoaded = liveLoaded\n    end\nend", """
+isSessionLoaded = liveLoaded
+    end
+    local ok, position, orientation, yaw = pcall(function()
+        local p = player:GetWorldPosition()
+        local o = player:GetWorldOrientation()
+        return p, o, o:ToEulerAngles().yaw
+    end)
+    if not ok then return end
+    State.pos = position
+    State.orientation = orientation
+    State.yaw = yaw
+end
+""".TrimEnd());
+    Check(poseSession!=sessionHost,"provider/pose composition fixture");
+    Check(ZeroEngineDemandSource.TrySharedProviderLifecycle(poseSession,out var protectedPose),
+        "provider/pose lifetime staged");
+    foreach(var native in new[]{false,true})
+    {
+        Check(ZeroEngineDemandSource.TryComposePoseReader(protectedPose,native,out var posed)&&posed!=protectedPose,
+            "actual pose stage interposes helper");
+        var composed=posed.Replace("local function UpdateFrame(delta)",
+            "local __gcetDemand = require('modules/G-CET/Scheduler').Demand\nlocal function UpdateFrame(delta)");
+        Check(ZeroEngineDemandSource.TrySharedProviderLifecycle(composed,out var checkedComposed)&&checkedComposed==composed,
+            "provider proof survives actual pose and demand composition");
+    }
+    Check(!ZeroEngineDemandSource.TrySharedProviderLifecycle(sessionNext.Replace(
+        "local function UpdateFrame(delta)","end\nlocal function UpdateFrame(delta)"),out _),
+        "provider declaration scope exit refused");
+    Check(!ZeroEngineDemandSource.TrySharedProviderLifecycle(sessionNext.Replace(
+        "local function UpdateFrame(delta)","local __gcetProviderSessionLoaded\nlocal function UpdateFrame(delta)"),out _),
+        "provider declaration shadow refused");
     Check(ZeroEngineDemandSource.TrySharedProviderLifecycle(sessionNext.Replace("\r\n","\n").Replace(
         "    Engine.__gcetObserveProviderSession(loaded)\n",""),out var sessionPartial)&&sessionPartial==sessionNext.Replace("\r\n","\n"),
         "provider session missing event transition");
@@ -427,6 +493,36 @@ return Engine
         "root-only partial gains adapter without duplicate reset");
     Check(ZeroEngineDemandSource.TrySharedProviderLifecycle(dualNext,out var dualRepeat)&&dualRepeat==dualNext,
         "dual namespace repeat");
+    // Exercise the actual staging API: no edits is NOT equivalent to refusal.
+    FixedZeroEngineBuild ProviderFramework(string text) => new(
+        new Dictionary<string,byte[]> { [ZeroEngineDemandSource.InitPath]=Encoding.UTF8.GetBytes(text) },
+        "", "", "", "");
+    var providerFramework = ProviderFramework(sessionHost);
+    var providerManifest = new List<object>();
+    Check(ZeroEngineDemandSource.CanStageSharedProviderLifecycle(providerFramework) &&
+        ZeroEngineDemandSource.TryStageSharedProviderLifecycle(ref providerFramework,providerManifest,out var provedNow)==1 &&
+        provedNow && providerManifest.Count==1 &&
+        Encoding.UTF8.GetString(providerFramework.Files[ZeroEngineDemandSource.InitPath])==sessionNext,
+        "stock provider host must be protected before admission");
+    Check(ZeroEngineDemandSource.TryStageSharedProviderLifecycle(ref providerFramework,providerManifest,out var provedAgain)==0 &&
+        provedAgain && providerManifest.Count==1,"complete host must remain admitted with zero edits");
+    var partialProviderFramework=ProviderFramework(missingReset);
+    Check(ZeroEngineDemandSource.TryStageSharedProviderLifecycle(ref partialProviderFramework,new(),out var partialProved)==1 &&
+        partialProved && Encoding.UTF8.GetString(partialProviderFramework.Files[ZeroEngineDemandSource.InitPath])==sessionNext.Replace("\r\n","\n"),
+        "partial provider protection must complete in one generation");
+    var customProviderFramework=ProviderFramework(sessionHost.Replace("value = getter()","value = customGetter()"));
+    var originalCustomProvider=customProviderFramework;
+    Check(!ZeroEngineDemandSource.CanStageSharedProviderLifecycle(customProviderFramework) &&
+        ZeroEngineDemandSource.TryStageSharedProviderLifecycle(ref customProviderFramework,new(),out var refusedProof)==0 &&
+        !refusedProof && ReferenceEquals(customProviderFramework,originalCustomProvider),
+        "unknown lifecycle must refuse without changing host");
+    Check(SharedProviderCatalog.AdmittedGetters(false).SetEquals(new[]{"GetPlayer","GetSystemRequestsHandler"}) &&
+        SharedProviderCatalog.AdmittedGetters(true).Count==26,"only memoized provider dependencies require lifetime proof");
+    if(providerLifetimeOnly)
+    {
+        Console.WriteLine("PASS provider lifecycle stock, complete, partial, source-drift refusal and independent admission");
+        return;
+    }
     if(!privateSource){
         File.WriteAllText(Path.Combine(root,"provider-session.lua"),sessionNext);
         var providerPsi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
@@ -1315,7 +1411,7 @@ return Router
             Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
             File.WriteAllBytes(dest,pair.Value);
         }
-        foreach(var scenario in new[]{"complete","missing-after","old-scheduler"})
+        foreach(var scenario in new[]{"complete","prepare-refused","missing-after","old-scheduler"})
         {
             if(scenario=="old-scheduler")
                 File.WriteAllText(Path.Combine(afterDir,ZeroEngineDemandSource.SchedulerPath),priorPhaseScheduler);
@@ -1517,7 +1613,7 @@ return {setFar=setFar,setBusy=setBusy,clearBusy=clearBusy,edit=edit,add=add,remo
     {
         var directDir=Path.Combine(root,"observer-schedule");
         File.WriteAllText(Path.Combine(directDir,"Direct.lua"),directSource);
-        foreach(var scenario in new[]{"complete","missing-native","mutation-error","repeat-registration"})
+        foreach(var scenario in new[]{"complete","missing-native","prepare-refused","mutation-error","repeat-registration"})
         {
             var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
             psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteDirectGuard.lua");
@@ -1650,7 +1746,7 @@ return {refresh=refresh}
     {
         var scalarDir=Path.Combine(root,"observer-schedule");
         File.WriteAllText(Path.Combine(scalarDir,"Scalar.lua"),scalarSource);
-        foreach(var scenario in new[]{"complete","missing-native","missing-after","repeat-registration"})
+        foreach(var scenario in new[]{"complete","missing-native","missing-after","prepare-refused","repeat-registration"})
         {
             var psi=new ProcessStartInfo("lua5.4"){UseShellExecute=false};
             psi.ArgumentList.Add("tests/ZeroEngineDemandContract/ExecuteScalarGuard.lua");

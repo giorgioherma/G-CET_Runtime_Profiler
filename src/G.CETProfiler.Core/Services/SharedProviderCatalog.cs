@@ -55,6 +55,17 @@ internal static class SharedProviderCatalog
     internal static bool MustReadLive(SharedProviderAuthorization provider) =>
         provider.Category.Equals("VOLATILE_SYSTEM_HANDLE", StringComparison.Ordinal);
 
+    // Only memoized system/definition providers require the shared cache
+    // lifecycle proof. Player observation and the live request-handler path
+    // have independent ownership and must not be disabled by this gate.
+    internal static bool CanAdopt(string provider, bool lifetimeProven) =>
+        ByProvider.TryGetValue(provider, out var authorization) &&
+        (lifetimeProven || authorization.Provider == "PLAYER" || MustReadLive(authorization));
+
+    internal static HashSet<string> AdmittedGetters(bool lifetimeProven) =>
+        Authorized.Where(x => CanAdopt(x.Provider, lifetimeProven))
+            .Select(x => x.Getter).ToHashSet(StringComparer.Ordinal);
+
     internal static IEnumerable<SharedProviderAuthorization> RuntimeProviders =>
         Authorized.Where(x => !x.Provider.Equals("PLAYER", StringComparison.OrdinalIgnoreCase));
 }

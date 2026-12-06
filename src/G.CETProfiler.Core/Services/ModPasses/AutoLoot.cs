@@ -168,23 +168,42 @@ internal static partial class SemanticInjectors
             Native("local __gcetOwnerOk, __gcetOwnerValue = pcall(__gcetAutoLootProtectedOwnerV1, gameObj)\n" +
                    "\t\t\t\t\t\tif __gcetOwnerOk then gameObjOwner = __gcetOwnerValue end"),
             StringComparison.Ordinal);
-        var hasOldGate = MatchesShape(oldGate);
-        var hasNewGate = MatchesShape(newGate) || MatchesShape(cachedOwnerNewGate);
-        if (hasOldGate == hasNewGate)
+        // Current author uses local inventory results, nil initializers and
+        // an explicit method-availability check rather than a pcall closure.
+        // Match the entire equivalent inventory/radius sequence; do not
+        // reintroduce old author exception behavior or global assignments.
+        string CurrentOwnerShape(string gate) => gate
+            .Replace("local hasItemsToLoot, objectHasLootItems, ownerHasLootItems = false, false, false",
+                "local hasItemsToLoot, objectHasLootItems, ownerHasLootItems", StringComparison.Ordinal)
+            .Replace("result, items = transactionSystem:GetItemList(gameObj)",
+                "local result, items = transactionSystem:GetItemList(gameObj)", StringComparison.Ordinal)
+            .Replace("local gameObjOwner = nil", "local gameObjOwner", StringComparison.Ordinal)
+            .Replace("pcall(function() gameObjOwner = gameObj:GetOwner() end)",
+                "if gameObj.GetOwner then gameObjOwner = gameObj:GetOwner() end", StringComparison.Ordinal);
+        var authorOldGate = CurrentOwnerShape(oldGate);
+        var authorNewGate = CurrentOwnerShape(newGate);
+        var legacyOld = MatchesShape(oldGate);
+        var legacyNew = MatchesShape(newGate) || MatchesShape(cachedOwnerNewGate);
+        var authorOld = MatchesShape(authorOldGate);
+        var authorNew = MatchesShape(authorNewGate);
+        if ((legacyOld ? 1 : 0) + (legacyNew ? 1 : 0) +
+            (authorOld ? 1 : 0) + (authorNew ? 1 : 0) != 1)
             throw new InvalidOperationException(
                 "AutoLoot radius-first ordering is missing or ambiguous; refusing to change inventories.");
 
-        if (hasOldGate)
+        if (legacyOld || authorOld)
         {
-            lootSource = ReplaceOnce(lootSource, oldGate, newGate,
+            lootSource = ReplaceOnce(lootSource,
+                authorOld ? authorOldGate : oldGate,
+                authorOld ? authorNewGate : newGate,
                 "AutoLoot radius rejection before both inventory queries");
             text = text[..lootSpan.Start] + lootSource + text[lootSpan.End..];
         }
 
-        // Preserve the existing radius-first and pin rules. Eliminate only
-        // its short-lived protected owner-call closure, leaving the same
-        // pcall/exception swallowing and native GetOwner behavior intact.
-        text = ReuseAutoLootProtectedOwnerGetter(text);
+        // Only the historical author used a protected closure. Current
+        // author already avoids it; retain its direct guarded method call.
+        if (legacyOld || legacyNew)
+            text = ReuseAutoLootProtectedOwnerGetter(text);
 
         // An entirely already-optimized but unmarked variant is not rewritten.
         if (text == file.Text)
@@ -253,11 +272,12 @@ internal static partial class SemanticInjectors
                 || (file.Text.Contains("gcetAutoLootOnAction", StringComparison.Ordinal) &&
                     file.Text.Contains("SubscribeAction", StringComparison.Ordinal) &&
                     file.Text.Contains("Observe", StringComparison.Ordinal));
+        bool allPressState = AutoLootTracksAllPressedActions(file.Text);
         var text = alreadyRouted ? file.Text : RouteExactOnActionObserver(
             file.Text,
             "gcetAutoLootOnAction",
             "AutoLoot",
-            new[]
+            allPressState ? new[] { "*" } : new[]
             {
                 "Pause",
                 "OpenPauseMenu",
@@ -290,13 +310,17 @@ internal static partial class SemanticInjectors
         // Source-specific C-stage: the mod's own default-action setting
         // governs only its shared native OnAction subscriber. The independent
         // CET hotkey, event observers and onUpdate wake remain untouched.
+
+        if (allPressState)
+            text = EnsureAutoLootAllPressRoute(text);
         text = ExtendAutoLootDefaultActionSubscriber(text);
+        text = EnableAutoLootRawWildcard(text);
         if (text == file.Text)
             return SemanticInjectionResult.Skip(
                 "AutoLoot finite action routing and source-supported subscriber dormancy already complete.");
         context.Write(file, text);
         return SemanticInjectionResult.Success(
-            "Preserved AutoLoot trigger/looting paths, exact-action routing and native fallback; source-backed default-action subscriber sleeps when author setting is off.");
+            "Preserved AutoLoot trigger/looting paths, author-required action interest and native fallback; source-backed default-action subscriber sleeps when author setting is off.");
     }
 
 
@@ -305,6 +329,88 @@ internal static partial class SemanticInjectors
     // Complete authoritative GigCore optimization: both pristine and
     // previously optimized sources converge in ONE Resolver pass.
     // All changes are invocation-local and retain protected frame semantics.
+
+
+    // Every BUTTON_PRESSED writes lastActionName BEFORE the author's
+    // action-specific early return. A later release tests that state. An
+    // unrelated press must therefore still reach the original callback;
+    // a finite name list would change pad/continuous-loot behavior.
+    private static bool AutoLootTracksAllPressedActions(string source) =>
+        Regex.IsMatch(source,
+            @"(?s)local\s+function\s+handleButtonPressed\s*\(\s*this\s*,\s*action\s*\)\s*lastActionName\s*=\s*action:GetName\s*\(\s*action\s*\)",
+            RegexOptions.CultureInvariant) &&
+        Regex.IsMatch(source,
+            @"\blastActionName\s*(?:==|~=)\s*n_(?:Ping|MeleeAttack|UI_DPadWeapons)\b",
+            RegexOptions.CultureInvariant);
+
+    private static readonly Regex AutoLootActionTable = new(
+        @"\blocal\s+__gcetActions_gcetAutoLootOnAction\s*=\s*\{(?<values>[^{}]*)\}",
+        RegexOptions.CultureInvariant);
+
+    private static bool HasAutoLootAllPressRoute(string source)
+    {
+        var tables = AutoLootActionTable.Matches(source);
+        return tables.Count == 1 &&
+            Regex.IsMatch(tables[0].Groups["values"].Value, @"^\s*['""]\*['""]\s*,?\s*$");
+    }
+
+    private static string EnsureAutoLootAllPressRoute(string source)
+    {
+        if (HasAutoLootAllPressRoute(source)) return source;
+        var tables = AutoLootActionTable.Matches(source);
+        if (tables.Count != 1)
+            throw new InvalidOperationException("AutoLoot existing action route owner not uniquely proven.");
+        var values = tables[0].Groups["values"];
+        var names = Regex.Matches(values.Value, @"['""](?<name>[A-Za-z0-9_]+)['""]")
+            .Select(m => m.Groups["name"].Value).ToArray();
+        // Upgrade only our known finite route. Preserve custom routing
+        // predicates rather than replace them with an inferred policy.
+        string[] original = ["Pause", "OpenPauseMenu", "OpenMapMenu", "OpenCraftingMenu",
+            "OpenJournalMenu", "OpenPerksMenu", "OpenInventoryMenu", "OpenHubMenu",
+            "TogglePhotoMode", "UI_Apply", "Choice1", "click", "Ping", "Forward",
+            "Back", "Left", "Right", "Jump", "ToggleCrouch", "MeleeAttack", "UI_DPadWeapons"];
+        var remainder = Regex.Replace(values.Value, @"['""][A-Za-z0-9_]+['""]", "");
+        if (!names.SequenceEqual(original, StringComparer.Ordinal) ||
+            Regex.IsMatch(remainder, @"[^\s,]"))
+            throw new InvalidOperationException("AutoLoot existing finite action route drifted.");
+        return source[..values.Index] + " \"*\" " + source[(values.Index + values.Length)..];
+    }
+
+    // This author observer receives the raw (this, action) pair, not the
+    // router's derived string or kind. Only its known all-press wildcard
+    // registration may opt out. Older/foreign routers ignore the optional
+    // field and retain the original decoded path.
+    private static string EnableAutoLootRawWildcard(string source)
+    {
+        if (!AutoLootTracksAllPressedActions(source) || !HasAutoLootAllPressRoute(source))
+            return source;
+        var mask = NativeSourceLexicalProof.MaskNonCode(source);
+        if (Regex.Matches(mask, @"\blocal\s+function\s+gcetAutoLootOnAction\s*\(\s*this\s*,\s*action\s*\)").Count != 1)
+            return source;
+        var route = new Regex(
+            @"(?<head>\b__gcet(?:Client|Engine)_gcetAutoLootOnAction\.SubscribeAction\s*\(\s*\{\s*actions\s*=\s*__gcetActions_gcetAutoLootOnAction\s*,\s*decodeType\s*=\s*false)(?<raw>\s*,\s*decodeName\s*=\s*false)?(?<tail>\s*\}\s*,\s*gcetAutoLootOnAction\b)",
+            RegexOptions.CultureInvariant);
+        if (route.Matches(source).Count != 2)
+            return source;
+        return route.Replace(source, m => m.Groups["head"].Value +
+            (m.Groups["raw"].Success ? m.Groups["raw"].Value : ", decodeName = false") +
+            m.Groups["tail"].Value);
+    }
+
+    private static Match? FindAutoLootAuthorUiInit(string source)
+    {
+        var calls = Regex.Matches(source,
+            @"(?m)^(?<indent>[ \t]*)(?<call>(?:autoLoot\.)?ui\.onInit\s*\(\s*\))[ \t]*(?=\r?$)",
+            RegexOptions.CultureInvariant);
+        if (calls.Count == 0) return null;
+        if (calls.Count != 1)
+            throw new InvalidOperationException("AutoLoot UI init owner is ambiguous.");
+        if (!calls[0].Groups["call"].Value.StartsWith("autoLoot.", StringComparison.Ordinal) &&
+            !Regex.IsMatch(source, @"\blocal\s+ui\s*=\s*require\s*\(\s*['""]modules/ui(?:_new)?['""]\s*\)",
+                RegexOptions.CultureInvariant))
+            throw new InvalidOperationException("AutoLoot local UI module owner is unproven.");
+        return calls[0];
+    }
 
     internal static bool IsAutoLootDefaultActionDormancyComplete(string ownerFolder)
     {
@@ -315,10 +421,11 @@ internal static partial class SemanticInjectors
                 (source.Contains("gcetAutoLootOnAction", StringComparison.Ordinal) ||
                  source.Contains("zeroEngineOnAction", StringComparison.Ordinal)) &&
                 source.Contains("Observe(", StringComparison.Ordinal);
-            if (!routed) return false;
+            if (!routed || (AutoLootTracksAllPressedActions(source) && !HasAutoLootAllPressRoute(source))) return false;
+            if (EnableAutoLootRawWildcard(source) != source) return false;
             // Older source/fixture without authored onInit+onUpdate setting
             // wake still uses the proven original finite routing rule.
-            if (!source.Contains("autoLoot.ui.onInit()", StringComparison.Ordinal) ||
+            if (FindAutoLootAuthorUiInit(source) is null ||
                 !source.Contains("handleTriggers()", StringComparison.Ordinal))
                 return true;
             return source.Contains("-- __gcetAutoLootDefaultActionDormancyV2", StringComparison.Ordinal) &&
@@ -330,6 +437,7 @@ internal static partial class SemanticInjectors
         }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
+        catch (InvalidOperationException) { return false; }
     }
 
     private static string ExtendAutoLootDefaultActionSubscriber(string text)
@@ -350,7 +458,7 @@ internal static partial class SemanticInjectors
         // Some older or synthetic AutoLoot sources do not contain the mod's
         // actual onInit/settings/UI wake graph. Preserve their existing
         // route; do not invent subscription state without real source proof.
-        if (!text.Contains("autoLoot.ui.onInit()", StringComparison.Ordinal) ||
+        if (FindAutoLootAuthorUiInit(text) is null ||
             !text.Contains("autoLoot.settings.useDefaultActionKey", StringComparison.Ordinal) ||
             !text.Contains("handleTriggers()", StringComparison.Ordinal))
             return text;
@@ -364,7 +472,7 @@ internal static partial class SemanticInjectors
         text = subscriptions.Replace(text,
             m => "__gcetAutoLootActionHandle = " + m.Groups["call"].Value);
         var init = new Regex(
-            @"(?m)^(?<opening>[ \t]*registerForEvent\s*\(\s*['""]onInit['""]\s*,\s*function\s*\(\s*\)\s*)$",
+            @"(?m)^(?<opening>[ \t]*(?:registerForEvent|registerRuntimeEvent|__gcetRegisterEvent_\d+)\s*\(\s*['""]onInit['""]\s*,\s*function\s*\(\s*\)[ \t]*)(?=\r?$)",
             RegexOptions.CultureInvariant);
         if (init.Matches(text).Count != 1)
             throw new InvalidOperationException("AutoLoot onInit not uniquely source-proven.");
@@ -380,13 +488,12 @@ internal static partial class SemanticInjectors
             "    if pcall(handle.SetActive, needed) then __gcetAutoLootActionState = needed end\n" +
             "end\n";
         text = init.Replace(text, m => guard + "\n" + m.Value, 1);
-        text = ReplaceOnce(text,
-            "\tautoLoot.ui.onInit()\n",
-            "\t__gcetAutoLootSyncDefaultAction()\n" +
-            "\tautoLoot.ui.onInit()\n",
-            "AutoLoot initial author default-action state sync");
+        var uiInit = FindAutoLootAuthorUiInit(text)
+            ?? throw new InvalidOperationException("AutoLoot UI init disappeared during composition.");
+        text = text.Insert(uiInit.Index, uiInit.Groups["indent"].Value +
+            "__gcetAutoLootSyncDefaultAction()\n");
         var update = new Regex(
-            @"(?m)^(?<opening>[ \t]*(?:registerForEvent|registerRuntimeEvent|__gcetRegisterEvent_\d+)\s*\(\s*['""]onUpdate['""]\s*,\s*function\s*\(\s*delta\s*\)\s*)$",
+            @"(?m)^(?<opening>[ \t]*(?:registerForEvent|registerRuntimeEvent|__gcetRegisterEvent_\d+)\s*\(\s*['""]onUpdate['""]\s*,\s*function\s*\(\s*delta\s*\)[ \t]*)(?=\r?$)",
             RegexOptions.CultureInvariant);
         if (update.Matches(text).Count != 1)
             throw new InvalidOperationException("AutoLoot onUpdate independent author setting wake changed.");

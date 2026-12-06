@@ -627,7 +627,42 @@ public:
     class Scope
     {
     public:
-        explicit Scope(Counter* aCounter)
+        // A nested callback's entire synchronous profiler envelope belongs
+        // to the child boundary. Top-level calls take no additional clock.
+        class NestedEnvelope
+        {
+            friend class Scope;
+        public:
+            NestedEnvelope() : m_parent(s_current)
+            {
+                if (m_parent)
+                {
+                    m_priorChildNs = m_parent->m_childNs;
+                    m_start = Clock::now();
+                }
+            }
+            NestedEnvelope(const NestedEnvelope&) = delete;
+            NestedEnvelope& operator=(const NestedEnvelope&) = delete;
+            ~NestedEnvelope()
+            {
+                if (m_parent && m_childMeasured && s_current == m_parent)
+                {
+                    const auto elapsed = static_cast<uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            Clock::now() - m_start).count());
+                    // Replace the partial child/body and bookkeeping debit;
+                    // never add the complete interval a second time.
+                    m_parent->m_childNs = m_priorChildNs + elapsed;
+                }
+            }
+        private:
+            Scope* m_parent{};
+            Clock::time_point m_start{};
+            uint64_t m_priorChildNs{};
+            bool m_childMeasured{false};
+        };
+
+        explicit Scope(Counter* aCounter, NestedEnvelope* aEnvelope = nullptr)
             : m_counter(aCounter)
             , m_active(CETRuntimeProfiler::Get().IsCapturing())
         {
@@ -635,6 +670,8 @@ public:
                 return;
 
             m_parent = s_current;
+            if (aEnvelope && m_parent && aEnvelope->m_parent == m_parent)
+                aEnvelope->m_childMeasured = true;
             m_allocStart = gcet_gc_alloc_bytes();
             m_priorRegistration = gcet_gc_scope_set(m_counter ? m_counter->RegistrationId : 0);
             m_start = Clock::now();

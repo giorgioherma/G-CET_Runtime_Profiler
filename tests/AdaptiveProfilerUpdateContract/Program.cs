@@ -8,6 +8,156 @@ static void Check(bool condition, string reason)
     if (!condition) throw new InvalidOperationException(reason);
 }
 
+if (args.Length == 2 && args[0] == "--adaptive-action-composed")
+{
+    var source = File.ReadAllText(args[1]);
+    Check(FixedZeroEngineRuntime.TryRelaxActionRouterDemand(source, out var repeated) &&
+          repeated == source, "Native Before/After composition must preserve adaptive demand proof");
+    Console.WriteLine("PASS adaptive demand repeat after native Before/After composition");
+    return;
+}
+
+if (args.Length == 3 && args[0] == "--adaptive-action-demand")
+{
+    var template = Encoding.UTF8.GetString(Convert.FromBase64String(File.ReadAllText(args[1])));
+    Check(FixedZeroEngineRuntime.TryRelaxActionRouterDemand(template, out var complete) &&
+          complete != template, "Stock adaptive action demand missing");
+    Check(FixedZeroEngineRuntime.TryEnableRawWildcardRouting(template, out var raw) &&
+          FixedZeroEngineRuntime.TryRelaxActionRouterDemand(raw, out var upgraded) &&
+          upgraded == complete, "Existing raw router did not converge");
+    Check(FixedZeroEngineRuntime.TryRelaxActionRouterDemand(complete, out var repeat) &&
+          repeat == complete, "Completed adaptive router is not idempotent");
+    var rawNameInit = "local __gcetNameSubscribers = { before = 0, after = 0 }";
+    var rawNameNeed = "    local __gcetNeedsName = config.decodeName ~= false or #actions ~= 1 or actions[1] ~= \"*\"";
+    var subscribeOld = "    if __gcetNeedsName then __gcetNameSubscribers[phase] = __gcetNameSubscribers[phase] + 1 end";
+    var cancelOld = "        if __gcetNeedsName then __gcetNameSubscribers[phase] = __gcetNameSubscribers[phase] - 1 end";
+    var changeOld = "        local change = active and 1 or -1";
+    var partialStages = new (string Old,string New)[] {
+        (rawNameInit, rawNameInit + "\nlocal __gcetTypeSubscribers = { before = 0, after = 0 }"),
+        (rawNameNeed, rawNameNeed + "\n    local __gcetNameFollowsActivity = __gcetNeedsName\n" +
+            "    for _, value in ipairs(actions) do\n" +
+            "        if type(value) ~= \"string\" or value == \"*\" then __gcetNameFollowsActivity = false; break end\n" +
+            "    end"),
+        (subscribeOld, "    if __gcetNeedsName and (not __gcetNameFollowsActivity or entry.active) then __gcetNameSubscribers[phase] = __gcetNameSubscribers[phase] + 1 end\n" +
+            "    if entry.active and entry.needsType then __gcetTypeSubscribers[phase] = __gcetTypeSubscribers[phase] + 1 end"),
+        (cancelOld, "        if __gcetNeedsName and (not __gcetNameFollowsActivity or entry.active) then __gcetNameSubscribers[phase] = __gcetNameSubscribers[phase] - 1 end\n" +
+            "        if entry.active and entry.needsType then __gcetTypeSubscribers[phase] = __gcetTypeSubscribers[phase] - 1 end"),
+        (changeOld, "        if __gcetNameFollowsActivity then __gcetNameSubscribers[phase] = __gcetNameSubscribers[phase] + (active and 1 or -1) end\n" +
+            "        if entry.needsType then __gcetTypeSubscribers[phase] = __gcetTypeSubscribers[phase] + (active and 1 or -1) end\n" + changeOld)
+    };
+    foreach (var (old,next) in partialStages)
+    {
+        Check(complete.Contains(next, StringComparison.Ordinal), "Missing canonical demand stage");
+        var partial = complete.Replace(next, old, StringComparison.Ordinal);
+        Check(partial != complete && FixedZeroEngineRuntime.TryRelaxActionRouterDemand(partial, out var repaired) &&
+              repaired == complete, "Missing demand stage did not converge");
+    }
+    foreach (var phase in new[] {"before", "after"})
+    {
+        var prefix = "__gcetTypeSubscribers." + phase + " > 0 and (";
+        var bucket = phase == "before" ? "wildcard" : "afterWildcard";
+        var old = "if bucketNeedsType(exactBucket) or bucketNeedsType(" + bucket + ") then";
+        var next = "if " + prefix + "bucketNeedsType(exactBucket) or bucketNeedsType(" + bucket + ")) then";
+        var partial = complete.Replace(next, old, StringComparison.Ordinal);
+        Check(partial != complete && FixedZeroEngineRuntime.TryRelaxActionRouterDemand(partial, out var repaired) &&
+              repaired == complete, "Partial demand branch did not converge");
+    }
+    var comment = "-- independently customized owner comment\n";
+    var customized = template.Replace("local Logger = nil", comment + "local Logger = nil").Replace("\n", "\r\n");
+    Check(FixedZeroEngineRuntime.TryRelaxActionRouterDemand(customized, out var custom) &&
+          custom == complete.Replace("local Logger = nil", comment + "local Logger = nil").Replace("\n", "\r\n"),
+          "Compatible CRLF customization not preserved");
+    foreach (var drift in new[] {
+        template.Replace("entry.active = active", "entry.active = active\n        entry.active = true"),
+        template.Replace("invokeBucket(exactBucket, this, action, consumer, name, kind)\n    invokeBucket(wildcard, this, action, consumer, name, kind)",
+                         "invokeBucket(wildcard, this, action, consumer, name, kind)\n    invokeBucket(exactBucket, this, action, consumer, name, kind)"),
+        template.Replace("entry.cancelled = true", "entry.cancelled = true\n        entry.needsType = true")
+    })
+        Check(drift != template && !FixedZeroEngineRuntime.TryRelaxActionRouterDemand(drift, out var refused) &&
+              refused == drift, "Incompatible demand writer/order rewritten");
+    var files = new Dictionary<string, byte[]> {
+        ["0-Engine/modules/G-CET/ActionRouter.lua"] = Encoding.UTF8.GetBytes(raw)
+    };
+    var adaptiveRoot = Path.Combine(Path.GetTempPath(), "gcet-adaptive-action-" + Guid.NewGuid().ToString("N"));
+    var live = Path.Combine(adaptiveRoot, "0-Engine/modules/G-CET/ActionRouter.lua");
+    try {
+        Directory.CreateDirectory(Path.GetDirectoryName(live)!);
+        File.WriteAllText(live, raw);
+        var projected = new FixedZeroEngineBuild(files, "test", "", "", "");
+        var manifest = new List<object>();
+        Check(FixedZeroEngineRuntime.TryStageRelaxedActionRouterDemand(adaptiveRoot, ref projected, manifest) == 1 &&
+              manifest.Count == 1 && File.ReadAllText(live) == raw &&
+              Encoding.UTF8.GetString(projected.Files["0-Engine/modules/G-CET/ActionRouter.lua"]) == complete,
+              "Installed router did not stage exactly one read-only upgrade");
+        Check(FixedZeroEngineRuntime.TryStageRelaxedActionRouterDemand(adaptiveRoot, ref projected, manifest) == 0,
+              "Repeated projected generation changed completed router");
+        File.Delete(live);
+        projected = new FixedZeroEngineBuild(files, "test", "", "", "");
+        Check(FixedZeroEngineRuntime.TryStageRelaxedActionRouterDemand(adaptiveRoot, ref projected, manifest) == 0 &&
+              Encoding.UTF8.GetString(projected.Files["0-Engine/modules/G-CET/ActionRouter.lua"]) == complete,
+              "Absent dependency must not advertise standalone work");
+    } finally { Directory.Delete(adaptiveRoot, true); }
+    File.WriteAllText(args[2], complete, new UTF8Encoding(false));
+    Console.WriteLine("PASS adaptive action generator stock/raw, partial branches, custom, incompatible, staging and idempotence");
+    return;
+}
+
+if (args.Length == 2 && args[0] == "--router-name-demand")
+{
+    var template = Encoding.UTF8.GetString(Convert.FromBase64String(File.ReadAllText(args[1])));
+    Check(FixedZeroEngineRuntime.TryEnableRawWildcardRouting(template, out var complete) &&
+          complete != template, "Stock router did not gain raw wildcard capability");
+    Check(FixedZeroEngineRuntime.TryEnableRawWildcardRouting(complete, out var repeated) &&
+          repeated == complete, "Completed raw router is not idempotent");
+    string[] fragments =
+    [
+        "local __gcetNameSubscribers = { before = 0, after = 0 }\n",
+        "    local __gcetNeedsName = config.decodeName ~= false or #actions ~= 1 or actions[1] ~= \"*\"\n",
+        "    if __gcetNeedsName then __gcetNameSubscribers[phase] = __gcetNameSubscribers[phase] + 1 end\n",
+        "        if __gcetNeedsName then __gcetNameSubscribers[phase] = __gcetNameSubscribers[phase] - 1 end\n"
+    ];
+    foreach (var fragment in fragments)
+    {
+        Check(complete.Contains(fragment, StringComparison.Ordinal), "Missing canonical router stage");
+        var partial = complete.Replace(fragment, "", StringComparison.Ordinal);
+        Check(FixedZeroEngineRuntime.TryEnableRawWildcardRouting(partial, out var repaired) &&
+            repaired == complete, "Recognized partial router did not converge");
+    }
+    foreach (var phase in new[] {"before", "after"})
+    {
+        var next = "    local name = nil\n    if __gcetNameSubscribers." + phase + " > 0 then\n" +
+            "        name = actionName(action)\n        if not name then return end\n    elseif not action then return end";
+        var old = "    local name = actionName(action)\n    if not name then return end";
+        Check(complete.Contains(next, StringComparison.Ordinal), "Missing phase name gate");
+        var partial = complete.Replace(next, old, StringComparison.Ordinal);
+        Check(FixedZeroEngineRuntime.TryEnableRawWildcardRouting(partial, out var repaired) &&
+            repaired == complete, "Partial phase name gate did not converge");
+    }
+    var comment = "-- user-owned independent router annotation\n";
+    var customized = template.Replace("local Logger = nil", comment + "local Logger = nil",
+        StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+    var expected = complete.Replace("local Logger = nil", comment + "local Logger = nil",
+        StringComparison.Ordinal).Replace("\n", "\r\n", StringComparison.Ordinal);
+    Check(FixedZeroEngineRuntime.TryEnableRawWildcardRouting(customized, out var customResult) &&
+        customResult == expected, "Compatible custom router/CRLF not preserved");
+    foreach (var drift in new[]
+    {
+        template.Replace("local exactBucket = exact[name]", "local exactBucket = customMatch(name)", StringComparison.Ordinal),
+        template.Replace("local n = #bucket\n    for i = 1, n do",
+            "local n = #bucket + 1\n    for i = 1, n do", StringComparison.Ordinal),
+        template.Replace("local exactBucket = exact[name]", "CustomObserve(name)\n    local exactBucket = exact[name]", StringComparison.Ordinal),
+        template.Replace("entry.cancelled = true", "entry.cancelled = true\n        entry.cancelled = true", StringComparison.Ordinal),
+        template.Replace("return entry.active and not entry.cancelled", "return entry", StringComparison.Ordinal)
+    })
+    {
+        Check(drift != template &&
+            !FixedZeroEngineRuntime.TryEnableRawWildcardRouting(drift, out var refused) &&
+            refused == drift, "Unproven custom router was rewritten");
+    }
+    Console.WriteLine("PASS raw wildcard generator stock, six partial stages, repeat, custom CRLF and incompatible source refusal");
+    return;
+}
+
 var root = Path.Combine(Path.GetTempPath(), "gcet-adaptive-update-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try

@@ -478,6 +478,44 @@ try
               .Contains("defaultIntensity"),
         "First G-GC install unexpectedly required new credited work");
 
+    // A small Lua heap is not a reason to suppress this fixed-cadence
+    // helper. Reproduce the observed 24.66 MiB median with a measured
+    // frame allowance and verify the actual emitted configuration.
+    var smallHeap = Decision(
+        """{"capture":{"exclusiveMsPerSecond":12},"hitchPressure":{"baselineFrameMs":20,"toleranceFrameMs":35},"garbageCollection":{"slowOperations":[{"heapBeforeMiB":23,"wallMs":5},{"heapBeforeMiB":24.66,"wallMs":10.39},{"heapBeforeMiB":26,"wallMs":6}]}}""", false);
+    var smallRoot = Path.Combine(tempRoot, "small-heap");
+    Directory.CreateDirectory(smallRoot);
+    var smallFiles = new Dictionary<string,byte[]>();
+    Check(Stage(smallHeap, smallRoot, smallFiles, new List<object>()) && smallFiles.Count == 2,
+        "Small measured heap incorrectly prevents G-GC generation");
+    var smallConfig = Encoding.UTF8.GetString(smallFiles["G-GC/threshold.lua"]);
+    Check(smallConfig.Contains("pressureReferenceMiB = 24.66,") &&
+        smallConfig.Contains("pressureStartMiB = 0,") &&
+        smallConfig.Contains("pressureHighMiB = 56.66,") &&
+        smallConfig.Contains("pressureSampleCount = 3,") &&
+        smallFiles["G-GC/init.lua"].SequenceEqual(generated["G-GC/init.lua"]),
+        "Small-heap calibration invented a minimum or altered runtime cadence");
+    foreach (var item in smallFiles)
+    {
+        var path = Path.Combine(smallRoot, item.Key.Replace('/', Path.DirectorySeparatorChar));
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllBytes(path, item.Value);
+    }
+    Check(CurrentCaptureInstalled(smallHeap, smallRoot) &&
+        !Stage(smallHeap, smallRoot, new Dictionary<string,byte[]>(), new List<object>()),
+        "Small-heap same-capture generation is not idempotent");
+    foreach (var field in new[] { "observedHeapP25MiB", "observedHeapP75MiB", "observedSlowStepSamples" })
+    {
+        var malformed = smallHeap.DeepClone();
+        malformed["gGcCaptureCalibration"]!["gcPressure"]![field] =
+            field == "observedHeapP25MiB" ? 30.0 :
+            field == "observedHeapP75MiB" ? 20.0 : 1.5;
+        var badFiles = new Dictionary<string,byte[]>();
+        Check(!Stage(malformed, freshRoot, badFiles, new List<object>()) && badFiles.Count == 0,
+            "Malformed pressure evidence accepted: " + field);
+    }
+    Console.WriteLine("PASS G-GC small measured heap 24.66 MiB, unchanged runtime, repeat and malformed-evidence refusal");
+
     // Same name but changed measured evidence is a different profile.
     var changedEvidence=Decision(
         """{"capture":{"exclusiveMsPerSecond":120},"hitchPressure":{"baselineFrameMs":20,"toleranceFrameMs":35},"garbageCollection":{"slowOperations":[{"heapBeforeMiB":713,"wallMs":120}]}}""",

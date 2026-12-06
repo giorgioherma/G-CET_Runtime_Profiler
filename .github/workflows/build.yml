@@ -38,6 +38,9 @@ jobs:
       - name: Validate source-first native read reuse, semantic composition, source drift and idempotence
         run: dotnet run --project tests/NativeReadReuseContract/NativeReadReuseContract.csproj -c Release
 
+      - name: Verify provider admission and failed framework projection
+        run: dotnet run --project tests/NativeReadReuseContract/NativeReadReuseContract.csproj -c Release -- --provider-admission
+
       - name: Validate read-only virtual 0-Engine/native runtime composition and profiler backup isolation
         run: dotnet run --project tests/VirtualRuntimeProjectionContract/VirtualRuntimeProjectionContract.csproj -c Release
 
@@ -62,6 +65,17 @@ jobs:
           dotnet-version: '8.0.x'
       - name: Execute generated adaptive profiler against CET single-slot registration
         run: dotnet run --project tests/AdaptiveProfilerUpdateContract/AdaptiveProfilerUpdateContract.csproj -c Release
+      - name: Verify exact nested profiler timing source
+        run: python3 tests/ProfilerTimingContract.py
+      - name: Execute demand-aware generated router and native phase composition
+        run: |
+          set -e
+          dotnet run --project tests/AdaptiveProfilerUpdateContract/AdaptiveProfilerUpdateContract.csproj -c Release -- --adaptive-action-demand resolver-runtime/0-Engine/modules/ActionRouter.lua.b64 /tmp/gcet-adaptive-action.lua
+          lua5.4 tests/ActionRouterAdaptiveDemandContract.lua /tmp/gcet-adaptive-action.lua
+          lua5.4 tests/ActionRouterRawWildcardContract.lua /tmp/gcet-adaptive-action.lua adaptive
+          dotnet run --project tests/ZeroEngineDemandContract/ZeroEngineDemandContract.csproj -c Release -- --adaptive-action-native /tmp/gcet-adaptive-action.lua /tmp/gcet-adaptive-composed.lua
+          dotnet run --project tests/AdaptiveProfilerUpdateContract/AdaptiveProfilerUpdateContract.csproj -c Release -- --adaptive-action-composed /tmp/gcet-adaptive-composed.lua
+          lua5.4 tests/ActionRouterAdaptiveDemandContract.lua /tmp/gcet-adaptive-composed.lua
       - name: Test source-generated G-GC CET controls, idle cost and pressure budget
         run: |
           python3 - <<'PY'

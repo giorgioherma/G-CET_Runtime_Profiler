@@ -161,12 +161,18 @@ internal static class NativeReadReuseSource
         string input,
         Func<string,IEnumerable<string>> headerForProvider,
         out string output,out Operation[] rewritten,
-        out int fullPeak,out string[] deferredGetters)
+        out int fullPeak,out string[] deferredGetters) =>
+        TryTransformWithinBudgetSelected(input,headerForProvider,null,out output,out rewritten,
+            out fullPeak,out deferredGetters);
+
+    private static bool TryTransformWithinBudgetSelected(string input,
+        Func<string,IEnumerable<string>> headerForProvider,IReadOnlySet<string>? includedGetters,
+        out string output,out Operation[] rewritten,out int fullPeak,out string[] deferredGetters)
     {
         output=input;
         rewritten=[];
         deferredGetters=[];
-        if(!TryTransform(input,headerForProvider,out var full,out var all))
+        if(!TryTransformSelected(input,headerForProvider,includedGetters,out var full,out var all))
         {
             fullPeak=LuaLocalBudgetAnalyzer.Analyze(input).MaxActiveLocals;
             return false;
@@ -216,8 +222,15 @@ internal static class NativeReadReuseSource
         Dictionary<string,byte[]> staged,
         Dictionary<string,int> appliedTransformsByFile,
         List<object> transformManifest,List<object> skipped,
+        Func<string,IEnumerable<string>> headerForProvider) =>
+        TryStageWithAdmission(resolver,modsRoot,staged,appliedTransformsByFile,transformManifest,skipped,true,headerForProvider);
+
+    internal static int TryStageWithAdmission(JsonElement resolver,string modsRoot,
+        Dictionary<string,byte[]> staged,Dictionary<string,int> appliedTransformsByFile,
+        List<object> transformManifest,List<object> skipped,bool lifetimeProven,
         Func<string,IEnumerable<string>> headerForProvider)
     {
+        var admitted = SharedProviderCatalog.AdmittedGetters(lifetimeProven);
         // Re-discover every installed mod source for each generation, including
         // dormant files and mod updates not present in an earlier capture.
         var paths=Analyze(modsRoot).Select(x=>x.RelativeFile)
@@ -245,7 +258,13 @@ internal static class NativeReadReuseSource
             // or duplicate fallback definitions in the original source.
             if(text.Contains(GenericReadCoordinatorSource.Marker,StringComparison.Ordinal))
                 continue;
-            if(!TryTransformWithinBudget(text,headerForProvider,
+            if(!lifetimeProven)
+            {
+                var refused = FindOperations(text).Where(x=>!admitted.Contains(x.Getter)).Select(x=>x.Getter).ToArray();
+                if(refused.Length>0)
+                    skipped.Add(new {type="NATIVE_READ_REUSE",file=key,reason="PROVIDER_LIFETIME_UNPROVEN",getters=refused});
+            }
+            if(!TryTransformWithinBudgetSelected(text,headerForProvider,admitted,
                     out var result,out var operations,
                     out var fullPeak,out var deferredGetters))
             {

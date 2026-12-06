@@ -26,6 +26,102 @@ try
         File.WriteAllText(path,contents,new UTF8Encoding(false));
         return path;
     }
+    if(args.Length==1 && args[0]=="--provider-admission")
+    {
+        // Reproduce the post-Prepare verification failure: non-null projection plus
+        // validation error must never advertise readiness or pass RequireFramework.
+        const BindingFlags viewFlags=BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public;
+        var viewType=core.GetType("GCETRuntimeProfiler.Core.Services.EffectiveRuntimeView",true)!;
+        var fixedType=core.GetType("GCETRuntimeProfiler.Core.Services.FixedZeroEngineBuild",true)!;
+        var invalidProjection=Activator.CreateInstance(fixedType,[new Dictionary<string,byte[]>(), "fixture", "fixture", "fixture", "fixture"])!;
+        const string verifyError="Projected 0-Engine has no namespaced G-CET Scheduler dependency.";
+        var rejected=viewType.GetConstructors(viewFlags).Single().Invoke([invalidProjection,null,verifyError]);
+        Check(viewType.GetProperty("Framework",viewFlags)!.GetValue(rejected) is null &&
+            !(bool)viewType.GetProperty("HasFramework",viewFlags)!.GetValue(rejected)! &&
+            !(bool)viewType.GetProperty("HasSharedProviderLifetime",viewFlags)!.GetValue(rejected)! &&
+            (string)viewType.GetProperty("FrameworkError",viewFlags)!.GetValue(rejected)! == verifyError,
+            "failed framework verification must invalidate the projection and preserve the reason");
+        bool frameworkRefused=false;
+        try { viewType.GetMethod("RequireFramework",viewFlags)!.Invoke(rejected,null); }
+        catch(TargetInvocationException ex) when(ex.InnerException is InvalidOperationException &&
+            ex.InnerException.Message.Contains(verifyError)) { frameworkRefused=true; }
+        Check(frameworkRefused,"generation must reject a prepared but invalid framework with the original reason");
+        // The existing fixed-runtime owner emits the canonical root alias.
+        // Verify that this intentional deployment is not mistaken for an
+        // arbitrary upstream-module replacement.
+        var verify=viewType.GetMethod("VerifyFramework",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var runtimeType=core.GetType("GCETRuntimeProfiler.Core.Services.FixedZeroEngineRuntime",true)!;
+        var canonicalAlias=(string)runtimeType.GetField("CanonicalSchedulerAlias",BindingFlags.Static|BindingFlags.NonPublic)!.GetRawConstantValue()!;
+        var projectionFiles=new Dictionary<string,byte[]> {
+            ["0-Engine/init.lua"]=Encoding.UTF8.GetBytes("MakeEventRegistrar SubscribeAction Schedule GCETNativeLocationHost GCETWorkQueue"),
+            ["0-Engine/modules/G-CET/ActionRouter.lua"]=new byte[1],
+            ["0-Engine/modules/GCETNativeLocationHost.lua"]=new byte[1],
+            ["0-Engine/modules/G-CET/Scheduler.lua"]=new byte[1]
+        };
+        bool AdmitsProjection(string state)
+        {
+            var projection=Activator.CreateInstance(fixedType,[projectionFiles,state,"fixture","fixture","fixture"])!;
+            try { verify.Invoke(null,[projection]); return true; }
+            catch(TargetInvocationException ex) when(ex.InnerException is InvalidOperationException) { return false; }
+        }
+        projectionFiles["0-Engine/modules/Scheduler.lua"]=Encoding.UTF8.GetBytes(canonicalAlias);
+        Check(AdmitsProjection("SOURCE_PROVEN_GCET_RUNTIME") &&
+            AdmitsProjection("PROFILER_MANAGED_SOURCE_PROVEN_GCET_RUNTIME") &&
+            !AdmitsProjection("STRUCTURAL_COMPAT"),
+            "only proven fixed-runtime ownership can publish the canonical Scheduler alias");
+        projectionFiles["0-Engine/modules/Scheduler.lua"]=Encoding.UTF8.GetBytes("return {}");
+        Check(!AdmitsProjection("SOURCE_PROVEN_GCET_RUNTIME"),"foreign root Scheduler must remain refused");
+        projectionFiles.Remove("0-Engine/modules/Scheduler.lua");
+        projectionFiles["0-Engine/modules/ActionRouter.lua"]=new byte[1];
+        Check(!AdmitsProjection("SOURCE_PROVEN_GCET_RUNTIME"),"root ActionRouter must remain refused");
+        projectionFiles.Remove("0-Engine/modules/ActionRouter.lua");
+        Check(AdmitsProjection("STRUCTURAL_COMPAT"),"ordinary structural host must still admit");
+                var admissionRecipeType=core.GetType("GCETRuntimeProfiler.Core.Services.PassGeneratorService+SharedProviderRecipe",true)!;
+        var makeRecipe=admissionRecipeType.GetMethod("Create",BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public)!;
+        var makeHeader=typeof(PassGeneratorService).GetMethod("BuildSharedProviderHeader",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var admissionCatalog=core.GetType("GCETRuntimeProfiler.Core.Services.SharedProviderCatalog",true)!;
+        var entries=(Array)admissionCatalog.GetField("Authorized",BindingFlags.Static|BindingFlags.NonPublic)!.GetValue(null)!;
+        var admissionHeaders=new Dictionary<string,IEnumerable<string>>(StringComparer.Ordinal);
+        foreach(var entry in entries)
+        {
+            var p=(string)entry!.GetType().GetProperty("Provider")!.GetValue(entry)!;
+            var g=(string)entry.GetType().GetProperty("Getter")!.GetValue(entry)!;
+            admissionHeaders[p]=(IEnumerable<string>)makeHeader.Invoke(null,[makeRecipe.Invoke(null,[p,g,"__gcet"+g])!])!;
+        }
+        Func<string,IEnumerable<string>> headerFor=p=>admissionHeaders[p];
+        var gated=M("TryStageWithAdmission");
+        using var report=JsonDocument.Parse("{}");
+        var stock="return Game.GetPlayer(), Game.GetQuestsSystem(), Game.GetAllBlackboardDefs(), Game.GetSystemRequestsHandler()\n";
+        var modPath=Save("Example/init.lua",stock);
+        var admissionStaged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+        var counts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        var admissionManifest=new List<object>(); var admissionSkips=new List<object>();
+        var mixedCount=(int)gated.Invoke(null,[report.RootElement,mods,admissionStaged,counts,admissionManifest,admissionSkips,false,headerFor])!;
+        Check(mixedCount==2 && counts.GetValueOrDefault("Example/init.lua")==2 && admissionManifest.Count==2,
+            "mixed source must retain both independent live and player getter occurrences; actual="+mixedCount+"; diagnostics="+string.Join("; ",admissionSkips.Select(s=>JsonSerializer.Serialize(s))));
+        var mixed=Encoding.UTF8.GetString(admissionStaged["Example/init.lua"]);
+        Check(mixed.Contains("return __gcetGetPlayer(), Game.GetQuestsSystem(), Game.GetAllBlackboardDefs(), __gcetGetSystemRequestsHandler()") &&
+            !mixed.Contains("-- G-CET shared provider: QUESTS_SYSTEM") && admissionSkips.Any(s=>JsonSerializer.Serialize(s).Contains("PROVIDER_LIFETIME_UNPROVEN")) && File.ReadAllText(modPath)==stock,
+            "unproven cached getters must remain original and refusal must be explicit");
+        Check((int)gated.Invoke(null,[report.RootElement,mods,admissionStaged,counts,new List<object>(),new List<object>(),false,headerFor])! ==0,
+            "unproven mixed source repeat must not add changes");
+        Check((int)gated.Invoke(null,[report.RootElement,mods,admissionStaged,counts,new List<object>(),new List<object>(),true,headerFor])! ==2 && counts.GetValueOrDefault("Example/init.lua")==4 &&
+            Encoding.UTF8.GetString(admissionStaged["Example/init.lua"]).Contains("return __gcetGetPlayer(), __gcetGetQuestsSystem(), __gcetGetAllBlackboardDefs(), __gcetGetSystemRequestsHandler()"),
+            "protected host must complete only missing cached providers");
+        Check((int)gated.Invoke(null,[report.RootElement,mods,admissionStaged,counts,new List<object>(),new List<object>(),true,headerFor])! ==0,
+            "protected mixed source repeat must be zero");
+        // Force the actual worker generator through the same admission policy.
+        var admissionWorkerType=core.GetType("GCETRuntimeProfiler.Core.Services.GenericReadCoordinatorSource",true)!;
+        var admissionRewrite=admissionWorkerType.GetMethod("TryRewriteWithAdmission",BindingFlags.Static|BindingFlags.NonPublic)!;
+        var workerStock="local "+string.Join(",",Enumerable.Range(1,198).Select(i=>"author"+i))+"\n"+stock;
+        object?[] admissionWorkerArgs=[mods,"Worker/init.lua",workerStock,new Dictionary<string,byte[]>(),headerFor,false,null,null,null,0,0,0,null];
+        Check((bool)admissionRewrite.Invoke(null,admissionWorkerArgs)! &&
+            ((string)admissionWorkerArgs[6]!).Contains("return __gcetNativeReads.GetPlayer(), Game.GetQuestsSystem(), Game.GetAllBlackboardDefs(), __gcetNativeReads.GetSystemRequestsHandler()") &&
+            !((string)admissionWorkerArgs[7]!).Contains("-- G-CET shared provider: QUESTS_SYSTEM"),
+            "worker must preserve unproven cached getters while emitting independent safe reads");
+        Console.WriteLine("PASS actual inline and worker provider admission, mixed safe/unsafe source, completion and repeat");
+        return;
+    }
     // Full production stage (the standalone Lua project links only source
     // recognizers). Verify one-pass repair of a real installed child module.
     var librarySource="""

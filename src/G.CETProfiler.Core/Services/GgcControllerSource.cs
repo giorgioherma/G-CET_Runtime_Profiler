@@ -377,6 +377,11 @@ internal static class GgcControllerSource
             return false;
         }
         var capture = sourceCapture.GetString() ?? "unknown";
+        if (sampleCount < 0 || sampleCount > int.MaxValue || sampleCount != Math.Truncate(sampleCount))
+        {
+            refusal = "G-GC optional observed pressure sample count is invalid.";
+            return false;
+        }
         var count = (int)sampleCount;
         var hasMeasuredWork = defaults.MeasuredOriginalCetMsPerSecond is >= 0 &&
             defaults.EstimatedOptimizedCetMsPerSecond is >= 0;
@@ -395,7 +400,9 @@ internal static class GgcControllerSource
             return false;
         }
         if (baseline < 2 || baseline >= tolerance || tolerance > 300 ||
-            (hasObservedRegion && (median < 64 || median > 16384)) ||
+            // The observed heap band is optional diagnostic context, not a
+            // minimum working-set requirement for the fixed-cadence helper.
+            (hasObservedRegion && (p25 <= 0 || p25 > median || median > p75 || median > 16384 || p75 >= 1048576)) ||
             reserveMs < 0 ||
             (hasMeasuredWork && (originalCet > 1000 ||
                 optimizedCet > originalCet ||
@@ -411,7 +418,7 @@ internal static class GgcControllerSource
         var slack = hasObservedRegion
             ? Math.Max(Math.Max(32.0, median * 0.08), (p75 - p25) * 0.75)
             : 0.0;
-        var pressureStart = hasObservedRegion ? Math.Max(64, median - slack) : 0.0;
+        var pressureStart = hasObservedRegion ? Math.Max(0.0, median - slack) : 0.0;
         var pressureHigh = hasObservedRegion ? median + slack : 0.0;
         // Resolver supplies captured workload evidence only; maintenance
         // step size, interval and optional workload protection are player-owned.

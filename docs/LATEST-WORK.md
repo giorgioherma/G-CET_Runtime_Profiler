@@ -1,4 +1,6 @@
-# Latest checkpoint — 2026-11-26
+# Latest checkpoint — 2026-12-06
+
+- CP2.31 selective backport source batch: reviewed CP2.5 donor OnAction (raw/default/exact/type demand), G-GC measured small-heap admission, provider proof/admission/composition and framework rejection invariant with the canonical Scheduler alias. V1 runtime cache bodies byte-identical. Native timing envelope applied to CP2.31's four original protected calls, no CP2.5 CET patcher/build changes. Existing CI plus exact generated router and provider/timing contracts. Native producer rebuild and exact G-Engine identity admission pending; no released package/pin changes. G-Controller executable proof pending.
 
 - Verified baseline: [Resolver #2676 GREEN 6/6](https://github.com/giorgioherma/G-CET_Runtime_Profiler/actions/runs/45739044368); #2677 also green. Native #101–#104 all GREEN 2/2. Production #88 pin unchanged.
 - #102 exact gameplay position donor can contribute already-acquired values to compatible coarse spatial cohort; no cached substitution for strict reads. #103 full Euler from ordered native producer. [#104 GREEN 2/2](https://github.com/giorgioherma/G-CET_Runtime_Profiler/actions/runs/45742502729), 78e433a4, Windows CTest 6/6: strict position frame-token acquisition conditional on coarse demand (fixture 100 -> 0 frame reads for 100 exact position reads). Artifact 15082191680, DLL SHA256 1419d87e953eaeb6bc166b99fa5ef38856331b7f5ddf5446603bc8c12b28bb06. Interleaved display query can incur a fresh acquisition because an untagged strict value invalidates the display sample.

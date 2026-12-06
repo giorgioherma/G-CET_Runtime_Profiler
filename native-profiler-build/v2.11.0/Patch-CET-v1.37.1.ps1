@@ -202,9 +202,10 @@ sol::protected_function_result TryProfiledLuaFunction(
         try
         {
             {
+                CETRuntimeProfiler::Scope::NestedEnvelope nestedEnvelope;
                 CETRuntimeProfiler::DeepTraceScope deepTrace(
                     aCounter, aFunc.lua_state());
-                CETRuntimeProfiler::Scope profileScope(aCounter);
+                CETRuntimeProfiler::Scope profileScope(aCounter, &nestedEnvelope);
                 result = aFunc(aArgs...);
             }
         }
@@ -883,10 +884,11 @@ $1            const auto result = [&]() {
                 if (!CETRuntimeProfiler::Get().IsCapturing())
                     return call->ScriptFunction(as_args(*apOrigArgs));
 
+                CETRuntimeProfiler::Scope::NestedEnvelope nestedEnvelope;
                 auto* profilerCounter = ResolveProfilerCounter(call.get());
                 CETRuntimeProfiler::DeepTraceScope deepTrace(
                     profilerCounter, call->ScriptFunction.lua_state());
-                CETRuntimeProfiler::Scope profileScope(profilerCounter);
+                CETRuntimeProfiler::Scope profileScope(profilerCounter, &nestedEnvelope);
                 return call->ScriptFunction(as_args(*apOrigArgs));
             }();
 '@ `
@@ -901,10 +903,11 @@ $1            const auto result = [&]() {
                 if (!CETRuntimeProfiler::Get().IsCapturing())
                     return call->ScriptFunction(as_args(*apOrigArgs));
 
+                CETRuntimeProfiler::Scope::NestedEnvelope nestedEnvelope;
                 auto* profilerCounter = ResolveProfilerCounter(call.get());
                 CETRuntimeProfiler::DeepTraceScope deepTrace(
                     profilerCounter, call->ScriptFunction.lua_state());
-                CETRuntimeProfiler::Scope profileScope(profilerCounter);
+                CETRuntimeProfiler::Scope profileScope(profilerCounter, &nestedEnvelope);
                 return call->ScriptFunction(as_args(*apOrigArgs));
             }();
 '@ `
@@ -933,10 +936,11 @@ $1            auto result = [&]() {
                         : call->ScriptFunction(aLuaContext, as_args(aLuaArgs), next);
                 }
 
+                CETRuntimeProfiler::Scope::NestedEnvelope nestedEnvelope;
                 auto* profilerCounter = ResolveProfilerCounter(call);
                 CETRuntimeProfiler::DeepTraceScope deepTrace(
                     profilerCounter, call->ScriptFunction.lua_state());
-                CETRuntimeProfiler::Scope profileScope(profilerCounter);
+                CETRuntimeProfiler::Scope profileScope(profilerCounter, &nestedEnvelope);
                 return aLuaContext == sol::nil
                     ? call->ScriptFunction(as_args(aLuaArgs), next)
                     : call->ScriptFunction(aLuaContext, as_args(aLuaArgs), next);

@@ -81,16 +81,28 @@ public static class PassGeneratorService
                 CetModPresence.HasInstalledSource(modsRoot, c.RelativeFile))
             .ToList();
 
-        var groups = candidates
-            .GroupBy(x => x.RelativeFile, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
         var staged = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         var appliedTransformsByFile = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var fixedInfrastructurePaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var transformManifest = new List<object>();
         var skipped = new List<object>();
+        // Admit cached reads only after the actual effective host has proved
+        // or completed its existing lifecycle protection. Zero edits alone
+        // cannot distinguish a complete host from an incompatible host.
+        var providerSessionTransforms = ZeroEngineDemandSource.TryStageSharedProviderLifecycle(
+            ref fixedRuntime, transformManifest, out var providerLifetimeProven);
+        if (!providerLifetimeProven)
+        {
+            skipped.Add(new { type = "FRAMEWORK_SHARED_PROVIDER_SESSION_LIFETIME",
+                reason = "PROVIDER_LIFETIME_UNPROVEN; original cached-provider getter calls retained" });
+            foreach (var candidate in candidates.Where(c => c.Kind == CandidateKind.SharedProvider &&
+                !SharedProviderCatalog.CanAdopt(c.Provider, providerLifetimeProven)))
+                skipped.Add(Skip(candidate, "PROVIDER_LIFETIME_UNPROVEN; original getter retained"));
+            candidates.RemoveAll(c => c.Kind == CandidateKind.SharedProvider &&
+                !SharedProviderCatalog.CanAdopt(c.Provider, providerLifetimeProven));
+        }
+        var groups = candidates.GroupBy(x => x.RelativeFile, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x.Key, StringComparer.OrdinalIgnoreCase).ToList();
         var blacklistedMods = ModOptimizationBlacklist.FindInstalledOwners(modsRoot);
         foreach (var owner in blacklistedMods)
             skipped.Add(new {type = "MOD_BLACKLIST", category = "MOD_BLACKLIST",
@@ -205,10 +217,21 @@ public static class PassGeneratorService
         var frameEmitterTransforms = ZeroEngineDemandSource.TryStageFrameEmitters(ref fixedRuntime, transformManifest);
         var lifecyclePlayerTransforms = ZeroEngineDemandSource.TryStageLifecyclePlayer(modsRoot, ref fixedRuntime, staged, appliedTransformsByFile, transformManifest);
         centralDemandTransforms += locationDemandTransforms + poseReaderTransforms + frameEmitterTransforms + lifecyclePlayerTransforms;
-        var providerSessionTransforms = ZeroEngineDemandSource.TryStageSharedProviderLifecycle(ref fixedRuntime, transformManifest);
         centralDemandTransforms += providerSessionTransforms;
-        var sharedDerivedTransforms = ZeroEngineDemandSource.TryStageSharedDerivedProviders(modsRoot, ref fixedRuntime, staged, appliedTransformsByFile, transformManifest);
+        // The earlier proof must survive framework composition. This is an
+        // internal generator invariant, not a refusal of compatible mod source.
+        if (providerLifetimeProven && (!fixedRuntime.Files.TryGetValue(ZeroEngineDemandSource.InitPath,out var protectedInit) ||
+            !ZeroEngineDemandSource.TrySharedProviderLifecycle(Encoding.UTF8.GetString(protectedInit),out var protectedHost) ||
+            protectedHost != Encoding.UTF8.GetString(protectedInit)))
+            throw new InvalidOperationException("Composed framework lost proven shared-provider lifetime protection.");
+        var sharedDerivedTransforms = providerLifetimeProven
+            ? ZeroEngineDemandSource.TryStageSharedDerivedProviders(modsRoot, ref fixedRuntime, staged, appliedTransformsByFile, transformManifest)
+            : 0;
         centralDemandTransforms += sharedDerivedTransforms;
+        // Keep the existing router, but relax decode work at actual subscriber demand transitions.
+        var relaxedActionDemandTransforms = FixedZeroEngineRuntime.TryStageRelaxedActionRouterDemand(
+            modsRoot, ref fixedRuntime, transformManifest);
+        centralDemandTransforms += relaxedActionDemandTransforms;
         var observerDemandTransforms = ZeroEngineObserverDemandSource.TryStage(
             ref fixedRuntime, effectiveRuntime.Native?.HasObserverDemand == true,
             out var observerDemandIntegrated);
@@ -258,17 +281,17 @@ public static class PassGeneratorService
             provider => SharedProviderRecipes.TryGetValue(provider, out var recipe)
                 ? BuildSharedProviderHeader(recipe) : Array.Empty<string>());
 
-        var genericReadWorkers = GenericReadCoordinatorSource.TryStage(
-            modsRoot, staged, appliedTransformsByFile, transformManifest, skipped,
+        var genericReadWorkers = GenericReadCoordinatorSource.TryStageWithAdmission(
+            modsRoot, staged, appliedTransformsByFile, transformManifest, skipped, providerLifetimeProven,
             provider => SharedProviderRecipes.TryGetValue(provider, out var recipe)
                 ? BuildSharedProviderHeader(recipe) : Array.Empty<string>());
 
         // Final generic rewrite before source-structural semantic stages.
         // Semantic injectors must adapt to the resulting current source.
         // Authorize using current staged Lua source shape.
-        var nativeReadReuseCount = NativeReadReuseSource.TryStage(
+        var nativeReadReuseCount = NativeReadReuseSource.TryStageWithAdmission(
             resolver.RootElement, modsRoot, staged,
-            appliedTransformsByFile, transformManifest, skipped,
+            appliedTransformsByFile, transformManifest, skipped, providerLifetimeProven,
             provider => SharedProviderRecipes.TryGetValue(provider, out var recipe)
                 ? BuildSharedProviderHeader(recipe) : Array.Empty<string>());
 
@@ -2322,19 +2345,22 @@ public static class PassGeneratorService
     // A lexical getter candidate is not necessarily generatable (local
     // budget, existing coordinator, and complete helper proof still apply).
     // Use the actual owner on a disposable projection, not its prefilter.
-    internal static string[] AnalyzeNativeReadReuse(string modsRoot)
+    internal static string[] AnalyzeNativeReadReuse(string modsRoot) =>
+        AnalyzeNativeReadReuseWithAdmission(modsRoot,EffectiveRuntimeView.Build(modsRoot).HasSharedProviderLifetime);
+
+    internal static string[] AnalyzeNativeReadReuseWithAdmission(string modsRoot,bool lifetimeProven)
     {
         var staged=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
         // Include the actual coordinator stage before ordinary read reuse.
         // Missing worker-only repairs must be visible to source readiness.
-        GenericReadCoordinatorSource.TryStage(modsRoot,staged,
+        GenericReadCoordinatorSource.TryStageWithAdmission(modsRoot,staged,
             new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase),
-            new List<object>(),new List<object>(),
+            new List<object>(),new List<object>(),lifetimeProven,
             provider => SharedProviderRecipes.TryGetValue(provider,out var recipe)
                 ? BuildSharedProviderHeader(recipe) : Array.Empty<string>());
-        NativeReadReuseSource.TryStage(default,modsRoot,staged,
+        NativeReadReuseSource.TryStageWithAdmission(default,modsRoot,staged,
             new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase),
-            new List<object>(),new List<object>(),
+            new List<object>(),new List<object>(),lifetimeProven,
             provider => SharedProviderRecipes.TryGetValue(provider,out var recipe)
                 ? BuildSharedProviderHeader(recipe) : Array.Empty<string>());
         return staged.Keys.OrderBy(x=>x,StringComparer.OrdinalIgnoreCase).ToArray();

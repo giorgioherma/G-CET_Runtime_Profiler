@@ -190,9 +190,15 @@ public static class ResolverService
         // when the selected capture has no entry for that owner.
         var scalarReadyFiles=PassGeneratorService.AnalyzeScalarObserverDemand(modsRoot,effectiveRuntime,
             out var scalarCandidates);
-        var readReadyFiles=PassGeneratorService.AnalyzeNativeReadReuse(modsRoot);
-        var sourceGenericReady = readReadyFiles
+        var readReadyFiles=PassGeneratorService.AnalyzeNativeReadReuseWithAdmission(modsRoot,effectiveRuntime.HasSharedProviderLifetime);
+        string[] relaxedActionReadyFiles = [];
+        if (effectiveRuntime.Framework is { } projectedFramework &&
+            FixedZeroEngineRuntime.TryStageRelaxedActionRouterDemand(modsRoot,
+                ref projectedFramework, new List<object>()) != 0)
+            relaxedActionReadyFiles = ["0-Engine/modules/G-CET/ActionRouter.lua"];
+        var sourceGenericReady = readReadyFiles.Concat(relaxedActionReadyFiles)
             .Concat(scalarReadyFiles).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        augmented["sourceAdaptiveActionReadyFiles"] = JsonSerializer.SerializeToNode(relaxedActionReadyFiles);
         augmented["sourceNativeReadReadyFiles"]=JsonSerializer.SerializeToNode(readReadyFiles);
         augmented["nativeScalarObserverDemand"] = JsonSerializer.SerializeToNode(new {
             contract="GCET_NATIVE_SCALAR_OBSERVER_DEMAND_V1",

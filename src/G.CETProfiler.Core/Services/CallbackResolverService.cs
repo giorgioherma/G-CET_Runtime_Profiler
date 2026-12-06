@@ -589,8 +589,10 @@ internal static class CallbackResolverService
             sourceIndex,
             handoff.RootElement);
 
+        bool ProviderGenerationEnabled(string provider) => SharedProviderCatalog.CanAdopt(provider,
+            effectiveRuntime?.HasSharedProviderLifetime == true);
         var sharedProviderReadyOpportunities = sharedProviderOpportunities
-            .Where(x => SharedProviderCatalog.GenerationFamilies.Contains(x.Provider))
+            .Where(x => ProviderGenerationEnabled(x.Provider))
             .Select(x => new
             {
                 Opportunity = x,
@@ -962,15 +964,15 @@ internal static class CallbackResolverService
                 affectedCallbackCallsPerSecond = Round(x.AffectedCallbackCallsPerSecond),
                 affectedSpikeCount = x.AffectedSpikeCount,
                 maxAffectedSpikeExclusiveMs = Round(x.MaxAffectedSpikeExclusiveMs),
-                analysisOnly = !(SharedProviderCatalog.GenerationFamilies.Contains(x.Provider) &&
+                analysisOnly = !(ProviderGenerationEnabled(x.Provider) &&
                     x.Callbacks.Any(IsSharedProviderSubstitutionEligible)),
-                generationEnabled = SharedProviderCatalog.GenerationFamilies.Contains(x.Provider) &&
+                generationEnabled = ProviderGenerationEnabled(x.Provider) &&
                     x.Callbacks.Any(IsSharedProviderSubstitutionEligible),
-                generationRecipe = SharedProviderCatalog.GenerationFamilies.Contains(x.Provider) &&
+                generationRecipe = ProviderGenerationEnabled(x.Provider) &&
                     x.Callbacks.Any(IsSharedProviderSubstitutionEligible)
                     ? "SHARED_PROVIDER_READ"
                     : null,
-                providerApi = SharedProviderCatalog.GenerationFamilies.Contains(x.Provider) &&
+                providerApi = ProviderGenerationEnabled(x.Provider) &&
                     x.Callbacks.Any(IsSharedProviderSubstitutionEligible)
                     ? "0-Engine." + SharedProviderCatalog.ByProvider[x.Provider].Getter
                     : null,
@@ -986,7 +988,7 @@ internal static class CallbackResolverService
                     lineStart = cb.LineStart,
                     lineEnd = cb.LineEnd,
                     substitutionEligible =
-                        SharedProviderCatalog.GenerationFamilies.Contains(x.Provider) &&
+                        ProviderGenerationEnabled(x.Provider) &&
                         IsSharedProviderSubstitutionEligible(cb),
                     sourceOccurrences = cb.SourceOccurrences,
                     sourceRecognizedOccurrences = cb.SourceRecognizedOccurrences,
