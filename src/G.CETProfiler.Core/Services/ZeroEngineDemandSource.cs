@@ -2235,21 +2235,44 @@ end
         var bridgePattern=@"(?m)^[ \t]*"+begin+@"\r?\n[ \t]*if type\(DerivedState\.__gcetSetSharedProviders\) == ""function"" then\r?\n[ \t]*DerivedState\.__gcetSetSharedProviders\(\{\r?\n(?:[ \t]*Get[A-Za-z0-9_]+ = Engine\.Get[A-Za-z0-9_]+,\r?\n)+[ \t]*\}\)\r?\n[ \t]*end[ \t]*(?:\r?\n|$)";
         var bridges=Regex.Matches(h,bridgePattern);
         if(bridges.Count>1||Count(h,SharedDerivedHostBegin)!=bridges.Count)return false;
+        var selectedGetters=selected.OrderBy(x=>x,StringComparer.Ordinal).ToArray();
+        var bindingAlreadyComplete=false;
         if(bridges.Count==1)
         {
             var owned=bridges[0];
+            var bound=new List<string>();
             foreach(Match entry in Regex.Matches(owned.Value,@"\b(Get[A-Za-z0-9_]+) = Engine\.(Get[A-Za-z0-9_]+),"))
+            {
                 if(entry.Groups[1].Value!=entry.Groups[2].Value||
                    !StableDerivedProviders.Any(p=>p.Getter==entry.Groups[1].Value))return false;
+                bound.Add(entry.Groups[1].Value);
+            }
+            // Preserve a structurally complete binding at the exact reviewed
+            // initialization site. Removing/reinserting it changes newline
+            // bytes on mixed-EOL hosts even when its behavior is identical.
+            // Still prove the unique anchor, exact ordered getter inventory,
+            // no extra alias use, and current provider contracts.
+            var init=Line("DerivedState.Init(Events)").Matches(h);
+            if(init.Count!=1)return false;
+            var after=init[0].Index+init[0].Length;
+            if(after<h.Length&&h[after]=='\r')after++;
+            if(after<h.Length&&h[after]=='\n')after++;
+            bindingAlreadyComplete=after==owned.Index&&
+                bound.SequenceEqual(selectedGetters,StringComparer.Ordinal);
             h=h.Remove(owned.Index,owned.Length);
         }
         if(Regex.IsMatch(WithoutLuaTrivia(h),@"\b__gcetSetSharedProviders\b"))return false;
+        if(bindingAlreadyComplete)
+        {
+            moduleNext=m;hostNext=host;getters=selectedGetters;
+            return true;
+        }
         var binding=SharedDerivedHostBegin+"\nif type(DerivedState.__gcetSetSharedProviders) == \"function\" then\n"+
             "    DerivedState.__gcetSetSharedProviders({\n"+
-            string.Join("\n",selected.OrderBy(x=>x,StringComparer.Ordinal).Select(x=>"        "+x+" = Engine."+x+","))+
+            string.Join("\n",selectedGetters.Select(x=>"        "+x+" = Engine."+x+","))+
             "\n    })\nend";
         if(!AfterLine(ref h,"DerivedState.Init(Events)",binding))return false;
-        moduleNext=m;hostNext=h;getters=selected.OrderBy(x=>x,StringComparer.Ordinal).ToArray();
+        moduleNext=m;hostNext=h;getters=selectedGetters;
         return true;
     }
 

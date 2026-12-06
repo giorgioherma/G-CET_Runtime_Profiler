@@ -2696,13 +2696,25 @@ finally {
 
 
 # Source-compatible locally edited ActionRouter must retain every author
-# byte. Only the exact proven additive native demand fragments may appear.
+# byte outside the approved raw/adaptive routing and native demand changes.
+# Generate the canonical routing-only reference via the existing focused
+# contract (which independently verifies behavior-shape, partial and custom
+# admission). Compare every remaining byte after removing native fragments.
 # An incompatible ActionRouter must still remain byte-for-byte unchanged.
 $customRouterPath=Join-Path $foreignMods '0-Engine\modules\G-CET\ActionRouter.lua'
 New-Item -ItemType Directory -Force (Split-Path $customRouterPath) | Out-Null
 $routerEncoded=Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\resolver-runtime\0-Engine\modules\ActionRouter.lua.b64') -Raw
 $routerText=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($routerEncoded.Trim()))
-$routerText += "`n-- project-owned ActionRouter extension; retain exact source`n"
+$routerExtension="`n-- project-owned ActionRouter extension; retain exact source`n"
+$routerText += $routerExtension
+$expectedRouterPath=Join-Path $root 'expected-adaptive-router.lua'
+$routerContract=Join-Path $PSScriptRoot 'AdaptiveProfilerUpdateContract/AdaptiveProfilerUpdateContract.csproj'
+$routerTemplate=Join-Path $PSScriptRoot '../resolver-runtime/0-Engine/modules/ActionRouter.lua.b64'
+& dotnet run --project $routerContract -c Release -- --adaptive-action-demand $routerTemplate $expectedRouterPath
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $expectedRouterPath -PathType Leaf)) {
+    throw 'Canonical adaptive routing contract failed.'
+}
+$expectedRouterText=[IO.File]::ReadAllText($expectedRouterPath) + $routerExtension
 [IO.File]::WriteAllText($customRouterPath,$routerText,[Text.UTF8Encoding]::new($false))
 $customRouterZip=Join-Path $root 'foreign-custom-router-source.zip'
 $customRouterPass=(& $resolverExe --capture $capture --mods $foreignMods --generate-pass --pass-output $customRouterZip --json | ConvertFrom-Json)
@@ -2745,8 +2757,8 @@ try {
         $restoredRouter=[regex]::Replace($restoredRouter,$hookPattern,'')
         $restoredRouter=$restoredRouter.Replace($body,'')
     }
-    if ($restoredRouter -cne $routerText) {
-        throw 'The generated ActionRouter changed or deleted source-compatible custom code outside proven additive fragments.'
+    if ($restoredRouter -cne $expectedRouterText) {
+        throw 'The generated ActionRouter differs from the verified adaptive router plus exact author extension after removing native fragments.'
     }
 } finally {$routerArchive.Dispose()}
 

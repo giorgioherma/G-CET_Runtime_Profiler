@@ -1,5 +1,7 @@
 # Latest checkpoint — 2026-12-06
 
+- CP2.31 backport #2736 (47710039119) failed 3/6: shared derived-provider mixed-EOL repeat on Linux/Windows and legacy custom ActionRouter expectation. Transferred the exact CP2.5 complete-binding retention fragment (V1 cache policy unchanged). Updated the legacy integration check to compare all non-native bytes against the existing independently tested adaptive router reference plus the exact author extension, retaining native fragment counts and incompatible-router preservation. No router production source changes. Revalidation pending. CP2.31 executable and address map supplied by owner in x64v2.31.zip; native hook admission still requires engineering proof. No package promotion.
+
 - CP2.31 selective backport source batch: reviewed CP2.5 donor OnAction (raw/default/exact/type demand), G-GC measured small-heap admission, provider proof/admission/composition and framework rejection invariant with the canonical Scheduler alias. V1 runtime cache bodies byte-identical. Native timing envelope applied to CP2.31's four original protected calls, no CP2.5 CET patcher/build changes. Existing CI plus exact generated router and provider/timing contracts. Native producer rebuild and exact G-Engine identity admission pending; no released package/pin changes. G-Controller executable proof pending.
 
 - Verified baseline: [Resolver #2676 GREEN 6/6](https://github.com/giorgioherma/G-CET_Runtime_Profiler/actions/runs/45739044368); #2677 also green. Native #101–#104 all GREEN 2/2. Production #88 pin unchanged.
