@@ -10,8 +10,20 @@
 #include <cwchar>
 
 namespace gcet::crash_trace {
+// Temporary developer A/B control, not a GCO setting or gameplay policy.
+// Read once on Load; default is no checkpoint I/O. Both modes use one DLL.
+inline std::atomic<bool> enabled{false};
 inline std::atomic<unsigned> remaining{512};
+inline bool Configure() noexcept {
+    const DWORD previous=GetLastError();
+    wchar_t value[2]{};
+    const bool active=GetEnvironmentVariableW(L"GCO_CP231_CRASH_TRACE",value,2)==1&&value[0]==L'1';
+    enabled.store(active,std::memory_order_release);
+    SetLastError(previous);
+    return active;
+}
 inline void Checkpoint(const char* stage,const char* detail="") noexcept {
+    if(!enabled.load(std::memory_order_acquire))return;
     // Preserve the caller's Win32 error state even if the diagnostic I/O fails.
     const DWORD previous=GetLastError();
     struct Restore { DWORD code; ~Restore(){SetLastError(code);} } restore{previous};
