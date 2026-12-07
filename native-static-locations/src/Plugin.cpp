@@ -834,6 +834,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
                                         RED4ext::v1::EMainReason reason,
                                         const RED4ext::v1::Sdk* sdk) {
     if (reason == RED4ext::v1::EMainReason::Load) {
+        const bool crashTrace=gcet::crash_trace::Configure();
         gcet::crash_trace::Checkpoint("main.load.enter");
         g_handle=handle;
         g_logger=sdk?sdk->logger:nullptr;
@@ -842,6 +843,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
             DiagnosticLog("G-NativeRuntime DIAG v2 enabled; cumulative counters; CET 1.37.1 ABI snapshots; no safety bypass");
         else Log("G-NativeRuntime: native hot-path diagnostics disabled");
         DiagnosticLog("G-NativeRuntime: observer cold trace enabled (no hot-path counters)");
+        DiagnosticLog(crashTrace?"G-NativeRuntime: temporary crash checkpoint I/O ON":"G-NativeRuntime: temporary crash checkpoint I/O OFF");
         gcet::crash_trace::Checkpoint("manifest.load.begin");
         if(!LoadData()) { gcet::diagnostics::counters.SetSink(nullptr);g_logger=nullptr; return false; }
         gcet::crash_trace::Checkpoint("manifest.load.done");
