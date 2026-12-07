@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "CETLiveObserver.hpp"
+#include "CrashCheckpoint.hpp"
 #include "CETDispatchIdentity.hpp"
 #include "CETGuardTransaction.hpp"
 #include "CETStacklessGate.hpp"
@@ -352,10 +353,16 @@ bool PrepareCode(Session& s){
         std::memcpy(edits[editIndex].stock.data(),individual->stock.data(),individual->length);
         edits[editIndex].installed=Redirect(base+individual->guard,address+IndividualCode);
     };
+    gcet::crash_trace::Checkpoint("observer.individual.before.prepare");
     attachIndividual(ObserverPhase::Before,Tail+1536,Tail+896,3,5);
+    gcet::crash_trace::Checkpoint("observer.individual.after.prepare");
     attachIndividual(ObserverPhase::After,Tail+2304,Tail+1152,4,6);
+    gcet::crash_trace::Checkpoint("observer.individual.prepare.done");
     s.patches=std::make_unique<GuardTransaction<7>>(s.mutex,s.cet.h,MEM_IMAGE,edits);
-    return s.arena->Seal(functions,5);
+    gcet::crash_trace::Checkpoint("observer.arena.seal.begin");
+    const bool sealed=s.arena->Seal(functions,5);
+    gcet::crash_trace::Checkpoint("observer.arena.seal.return",sealed?"success":"failure");
+    return sealed;
 }
 void Disable(Session& s)noexcept {
     s.retiring.store(true,std::memory_order_release);
@@ -371,6 +378,7 @@ void RetainOnUncertain(std::unique_ptr<Session>& s)noexcept {
 }
 
 static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed,int32_t& ticket,bool after=false) noexcept {
+    gcet::crash_trace::Checkpoint("observer.prepare.enter");
     discoveryStatus="no eligible ExecuteChain entry";
     if(!parent||!fullName)return Refuse("invalid-target");
     if(closed.load(std::memory_order_acquire))return Refuse("already-retired");
@@ -403,7 +411,9 @@ static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed
         const auto n=GetModuleFileNameW(s->cet.h,path,static_cast<DWORD>(std::size(path)));
         ProbeDetail detail;
         if(!n||n>=std::size(path))return Refuse("CET-module-path-unavailable");
+        gcet::crash_trace::Checkpoint("observer.image.check.begin");
         auto imageIdentity=CheckImage(std::filesystem::path(std::wstring(path,n)),s->cet.h,&detail);
+        gcet::crash_trace::Checkpoint("observer.image.check.return");
         if(imageIdentity!=Identity::ExactImage)return ImageRefusal(detail,imageIdentity);
         s->layout=ImageLayout(detail.kind);
         if(!s->layout)return Refuse("verified-image-layout-unavailable");
@@ -419,14 +429,17 @@ static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed
         // hold ordinary module references, not permanent Windows PINs.
         if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
               reinterpret_cast<LPCWSTR>(&PrepareObserver),&s->self.h))return Refuse("native-module-reference-failed");
+        gcet::crash_trace::Checkpoint("observer.owner.ready");
         s->mutex=reinterpret_cast<void*>(s->root+OwnerLayout::MutexOffset);
         s->execute=reinterpret_cast<ExecuteFn>(base+s->layout->execute);
         ExistingMutexLease lease(s->mutex);
         if(!lease)return Refuse("CET-exclusive-lock-busy");
         if(!Root(*s))return Refuse("owner-changed-under-lock");
+        gcet::crash_trace::Checkpoint("observer.lock.acquired");
         imageIdentity=CheckImage(std::filesystem::path(std::wstring(path,n)),s->cet.h,&detail);
         if(imageIdentity!=Identity::ExactImage)return ImageRefusal(detail,imageIdentity);
         if(detail.kind!=s->layout->kind)return Refuse("image-kind-changed-under-lock");
+        gcet::crash_trace::Checkpoint("observer.code.prepare.begin");
         if(!PrepareCode(*s)){
             if(s->arena&&s->arena->MustRetain())RetainOnUncertain(s);
             return Refuse("native-arena-or-metadata-preparation-failed");
@@ -435,11 +448,15 @@ static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed
             if(!s->arena->ReclaimMetadataAfterDrain())RetainOnUncertain(s);
             return Refuse("retired-before-publish");
         }
+        gcet::crash_trace::Checkpoint("observer.code.prepare.done");
         originalEntry.store(s->execute,std::memory_order_release);
+        gcet::crash_trace::Checkpoint("observer.patch.commit.begin");
         const auto result=s->patches->Change(lease,true);
+        gcet::crash_trace::Checkpoint("observer.patch.commit.return");
         if(result==GuardResult::Success){
             auto* stable=s.release();
             session.store(stable,std::memory_order_release);
+            gcet::crash_trace::Checkpoint("observer.session.published");
             if(!AddRequest(*stable,parent,fullName,ticketed,ticket,after)){
                 Disable(*stable);closed.store(true,std::memory_order_release);
                 return Refuse("initial-target-refused");
@@ -447,6 +464,7 @@ static bool PrepareObserverImpl(uintptr_t parent,uint64_t fullName,bool ticketed
             // No guard/callsite executes until the existing exclusive
             // lease releases. Retirement can now safely see stable state.
             if(closed.load(std::memory_order_acquire)){Disable(*stable);return Refuse("retired-after-publish");}
+            gcet::crash_trace::Checkpoint("observer.prepare.success");
             Status(stable->layout->kind==ImageKind::Official?"attached-official":"attached-pinned-profiler");
             return true;
         }
