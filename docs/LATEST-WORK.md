@@ -1,3 +1,7 @@
+## 2026-12-07 — temporary CP2.31 crash checkpoint build
+
+Owner approved a native-only diagnostic of #131. Add bounded append-only write-through checkpoints in %TEMP%/G-Engine-crash-<PID>.log, independently of RED4ext logging. No controller, optimizer, dispatch algorithm, gate bytes, admission, ABI or package pins changed. Instrument Load, RTTI registration, Running enter/exit, first valid player, observer prepare/image/owner/lock/arena/patch/publish and existing bounded observer result trace. I/O on cold paths only; write-through under CET exclusive lock can perturb timing, so this is not a performance build or proof of absence of a race. I/O failure is nonfatal. Native CI required; no shipping promotion. Retain #130 rollback. Controller hook progress remains in existing controller log, not instrumented by this DLL.
+
 ## 2026-12-07 — CP2.31 native interaction regression (owner live isolation)
 
 Owner reports world-load freeze/crash with active G-Controller and G-Engine #131, but the same save loads with KeepEnabled=1 (controller hooks bypassed) or with G-Engine removed and controller active. Failed runs reported PS slot 257 dormancy/first neutral suppression. Prior dump analysis reported corrected CET profiler #114, engine scripted-property initialization write AV. Root cause and exact failing instruction remain unproven; do not treat successful independent component tests as a correctness proof. Obtain failed-run G-Engine log and exact ASI identity as needed.
