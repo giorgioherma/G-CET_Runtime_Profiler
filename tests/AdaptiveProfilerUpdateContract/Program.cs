@@ -62,6 +62,51 @@ if (args.Length == 3 && args[0] == "--adaptive-action-demand")
         Check(partial != complete && FixedZeroEngineRuntime.TryRelaxActionRouterDemand(partial, out var repaired) &&
               repaired == complete, "Partial demand branch did not converge");
     }
+    var bucketStages = new (string Old,string New)[] {
+        ("local wildcard = {}",
+         "local wildcard = { __gcetBucketActive = 0 }"),
+        ("local afterWildcard = {}",
+         "local afterWildcard = { __gcetBucketActive = 0 }"),
+        ("if not bucket then bucket = {}; exactRoute[name] = bucket end",
+         "if not bucket then bucket = { __gcetBucketActive = 0 }; exactRoute[name] = bucket end"),
+        ("            bucket[#bucket + 1] = entry",
+         "            bucket[#bucket + 1] = entry\n            if entry.active then bucket.__gcetBucketActive = bucket.__gcetBucketActive + 1 end"),
+        ("        if entry.active then\n            if phase == \"after\" then afterActive = afterActive - 1",
+         "        if entry.active then\n            for _, bucket in ipairs(buckets) do bucket.__gcetBucketActive = bucket.__gcetBucketActive - 1 end\n        end\n        if entry.active then\n            if phase == \"after\" then afterActive = afterActive - 1"),
+        ("        entry.active = active",
+         "        entry.active = active\n        for _, bucket in ipairs(buckets) do bucket.__gcetBucketActive = bucket.__gcetBucketActive + (active and 1 or -1) end"),
+        ("    if exactBucket == nil and #wildcard == 0 then return end",
+         "    if (not exactBucket or exactBucket.__gcetBucketActive == 0) and wildcard.__gcetBucketActive == 0 then return end"),
+        ("    if exactBucket == nil and #afterWildcard == 0 then return end",
+         "    if (not exactBucket or exactBucket.__gcetBucketActive == 0) and afterWildcard.__gcetBucketActive == 0 then return end"),
+        ("    invokeBucket(exactBucket, this, action, consumer, name, kind)\n    invokeBucket(wildcard, this, action, consumer, name, kind)",
+         "    if exactBucket and exactBucket.__gcetBucketActive > 0 then invokeBucket(exactBucket, this, action, consumer, name, kind) end\n    if wildcard.__gcetBucketActive > 0 then invokeBucket(wildcard, this, action, consumer, name, kind) end"),
+        ("    invokeBucket(exactBucket, this, action, consumer, name, kind)\n    invokeBucket(afterWildcard, this, action, consumer, name, kind)",
+         "    if exactBucket and exactBucket.__gcetBucketActive > 0 then invokeBucket(exactBucket, this, action, consumer, name, kind) end\n    if afterWildcard.__gcetBucketActive > 0 then invokeBucket(afterWildcard, this, action, consumer, name, kind) end")
+    };
+    var previousAdaptive = complete;
+    foreach (var (old,next) in bucketStages)
+    {
+        Check(complete.Contains(next, StringComparison.Ordinal), "Missing active-bucket specialization stage");
+        var partial = complete.Replace(next, old, StringComparison.Ordinal);
+        Check(partial != complete && FixedZeroEngineRuntime.TryRelaxActionRouterDemand(partial, out var repaired) &&
+              repaired == complete, "Missing active-bucket stage did not converge");
+        previousAdaptive = previousAdaptive.Replace(next, old, StringComparison.Ordinal);
+    }
+    Check(previousAdaptive != complete &&
+          FixedZeroEngineRuntime.TryRelaxActionRouterDemand(previousAdaptive, out var completedBuckets) &&
+          completedBuckets == complete, "Previous adaptive router did not upgrade in one generation");
+    // A changed private bucket registry must still receive the compatible
+    // old adaptive stages, without adding unproven bucket bookkeeping.
+    var customRegistry = template.Replace("local seen = {}", "local seen = {}\n    local customRegistry = exact");
+    Check(FixedZeroEngineRuntime.TryRelaxActionRouterDemand(customRegistry, out var scoped) &&
+          scoped.Contains("__gcetTypeSubscribers", StringComparison.Ordinal) &&
+          !scoped.Contains("__gcetBucketActive", StringComparison.Ordinal) &&
+          scoped.Contains("local customRegistry = exact", StringComparison.Ordinal),
+          "Registry drift must refuse only the bucket optimization");
+    var incompatiblePartial = complete.Replace("local seen = {}", "local seen = {}\n    local customRegistry = exact");
+    Check(!FixedZeroEngineRuntime.TryRelaxActionRouterDemand(incompatiblePartial, out var kept) &&
+          kept == incompatiblePartial, "Existing specialized custom registry must not be stripped");
     var comment = "-- independently customized owner comment\n";
     var customized = template.Replace("local Logger = nil", comment + "local Logger = nil").Replace("\n", "\r\n");
     Check(FixedZeroEngineRuntime.TryRelaxActionRouterDemand(customized, out var custom) &&
