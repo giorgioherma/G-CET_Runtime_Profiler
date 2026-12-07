@@ -6,6 +6,7 @@
 #include "CETLiveObserver.hpp"
 #include "ProducerReads.hpp"
 #include "NativeDiagnostics.hpp"
+#include "CrashCheckpoint.hpp"
 #include <cmath>
 #include <atomic>
 #include <cstdio>
@@ -136,8 +137,11 @@ namespace {
                !g_playerSnapshot.HasDemand()&&!g_autoProbe&&g_probe.Id()==0;
     }
     bool RunningEnter(RED4ext::CGameApplication*){
+        gcet::crash_trace::Checkpoint("running.enter.begin");
         gcet::producer::ResetProducerReads();
+        gcet::crash_trace::Checkpoint("blackboard.register.begin");
         gcet::producer::RegisterBlackboardReads();
+        gcet::crash_trace::Checkpoint("blackboard.register.done");
         g_onDemandPosition.Reset();g_positionLastReadValid=false;
         // Player snapshot is independent of location manifest readiness.
         g_playerSnapshot.Enter();
@@ -147,6 +151,7 @@ namespace {
             g_lastPlayerCode=-1;
             g_coordinator.Enter();
             Log("G-NativeRuntime: running-state entered; awaiting valid player position");
+            gcet::crash_trace::Checkpoint("running.enter.coordinator");
         }
         return true;
     }
@@ -216,6 +221,7 @@ namespace {
                     }
                 }
                 if(!g_reportedReady) {
+                    gcet::crash_trace::Checkpoint("running.player.valid");
                     Log("G-NativeRuntime: player world position VALID; native coordinator active");
                     g_reportedReady=true;
                 }
@@ -233,6 +239,7 @@ namespace {
         return false;
     }
     bool RunningExit(RED4ext::CGameApplication*){
+        gcet::crash_trace::Checkpoint("running.exit.begin");
         DiagnosticSummary("RunningExit");
         gcet::producer::ResetProducerReads();
         g_onDemandPosition.Reset();g_positionLastReadValid=false;
@@ -578,6 +585,7 @@ namespace {
         char line[384];
         std::snprintf(line,sizeof(line),"G-NativeRuntime observer action=%s result=%lld detail=%s",
             action,static_cast<long long>(value),status);
+        gcet::crash_trace::Checkpoint("observer.result",line);
         DiagnosticLog(line);
     }
     void ObserverPrepare(RED4ext::IScriptable*,RED4ext::CStackFrame* f,bool* out,int64_t) {
@@ -593,6 +601,7 @@ namespace {
             gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
     void PrepareObserverTicket(RED4ext::CStackFrame* f,int32_t* out,bool after) {
+        gcet::crash_trace::Checkpoint("observer.ticket.enter");
         RED4ext::CName klass{},method{};
         RED4ext::GetParameter(f,&klass);RED4ext::GetParameter(f,&method);f->code++;
         auto* rtti=RED4ext::CRTTISystem::Get();auto* type=rtti?rtti->GetClass(klass):nullptr;
@@ -610,6 +619,7 @@ namespace {
     }
     void ObserverBindLane(RED4ext::IScriptable*,RED4ext::CStackFrame* f,int32_t* out,int64_t) {
         int32_t ticket=0;RED4ext::GetParameter(f,&ticket);f->code++;
+        gcet::crash_trace::Checkpoint("observer.bind.begin");
         *out=gcet::cet_dispatch::BindObserverLane(ticket);
         ObserverLog("bind-lane",gcet::cet_dispatch::ObserverLastStatus(),*out);
     }
@@ -661,15 +671,20 @@ namespace {
     void RegisterFunction(const char* name, RED4ext::ScriptingFunction_t<T> handler,
                           const char* outType, const char* const* paramNames,
                           const char* const* paramTypes, size_t paramCount) {
+        gcet::crash_trace::Checkpoint("rtti.function.create.begin",name);
         auto rtti = RED4ext::CRTTISystem::Get();
         auto fn = RED4ext::CGlobalFunction::Create(name, name, handler);
         fn->flags = {.isNative=true, .isStatic=true};
         for (size_t i=0;i<paramCount;++i) fn->AddParam(paramTypes[i], paramNames[i]);
         if (outType) fn->SetReturnType(outType);
+        gcet::crash_trace::Checkpoint("rtti.function.register.begin",name);
         rtti->RegisterFunction(fn);
+        gcet::crash_trace::Checkpoint("rtti.function.register.done",name);
     }
     void PostRegisterTypes() {
+        gcet::crash_trace::Checkpoint("rtti.postregister.begin");
         gcet::producer::RegisterProducerReads();
+        gcet::crash_trace::Checkpoint("rtti.producers.done");
         const char* armNames[]={"id","armed"};
         const char* armTypes[]={"Int32","Bool"};
         const char* positionNames[]={"x","y","z"};
@@ -755,6 +770,7 @@ namespace {
         RegisterFunction("GCETPlayerVector4Valid",PlayerVector4Valid,"Bool",nullptr,nullptr,0);
         RegisterFunction("GCETPlayerPositionCacheHits",PlayerPositionCacheHits,"Int64",nullptr,nullptr,0);
         RegisterFunction("GCETPlayerPositionEngineReads",PlayerPositionEngineReads,"Int64",nullptr,nullptr,0);
+        gcet::crash_trace::Checkpoint("rtti.postregister.done");
         if constexpr(gcet::diagnostics::Enabled)
             DiagnosticLog("G-NativeRuntime DIAG legacy/static/player RTTI registration sequence finished; typed producer registration outcomes above");
 
@@ -818,6 +834,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
                                         RED4ext::v1::EMainReason reason,
                                         const RED4ext::v1::Sdk* sdk) {
     if (reason == RED4ext::v1::EMainReason::Load) {
+        gcet::crash_trace::Checkpoint("main.load.enter");
         g_handle=handle;
         g_logger=sdk?sdk->logger:nullptr;
         gcet::diagnostics::counters.SetSink(DiagnosticLog);
@@ -825,7 +842,9 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
             DiagnosticLog("G-NativeRuntime DIAG v2 enabled; cumulative counters; CET 1.37.1 ABI snapshots; no safety bypass");
         else Log("G-NativeRuntime: native hot-path diagnostics disabled");
         DiagnosticLog("G-NativeRuntime: observer cold trace enabled (no hot-path counters)");
+        gcet::crash_trace::Checkpoint("manifest.load.begin");
         if(!LoadData()) { gcet::diagnostics::counters.SetSink(nullptr);g_logger=nullptr; return false; }
+        gcet::crash_trace::Checkpoint("manifest.load.done");
         if(g_loaded) {
             if(g_manifestStatus == gcet::static_locations::ManifestLoadStatus::Missing)
                 Log("G-NativeRuntime: no manifest; dynamic location registration ready");
@@ -836,6 +855,7 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
         }
         else
             Log("G-NativeRuntime: native manifest missing or invalid; cache inactive");
+        gcet::crash_trace::Checkpoint("running.register.begin");
         RED4ext::v1::GameState running{};
         running.OnEnter=&RunningEnter;
         running.OnUpdate=&RunningUpdate;
@@ -846,8 +866,11 @@ RED4EXT_C_EXPORT bool RED4EXT_CALL Main(RED4ext::v1::PluginHandle handle,
         } else {
             Log("G-NativeRuntime: native running-state callbacks registered");
         }
+        gcet::crash_trace::Checkpoint("rtti.callback.register.begin");
         RED4ext::CRTTISystem::Get()->AddPostRegisterCallback(PostRegisterTypes);
+        gcet::crash_trace::Checkpoint("main.load.done");
     } else if (reason == RED4ext::v1::EMainReason::Unload) {
+        gcet::crash_trace::Checkpoint("main.unload.enter");
         DiagnosticSummary("Unload");
         gcet::diagnostics::counters.SetSink(nullptr);
         gcet::producer::ResetProducerReads();
