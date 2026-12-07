@@ -16,11 +16,11 @@ static void TrampolineDescriptorContract(){
     put(8,expectedName);put(0xb0,expectedParent);
     unsigned parentReads=0,allReads=0;
     uintptr_t parent=0;uint64_t name=0;
-    bool readable=true;
+    bool readable=true;uintptr_t refusedAddress=0;
     auto read=[&](uintptr_t at,auto& out) noexcept {
         ++allReads;
         if(at==address+0xb0)++parentReads;
-        if(!readable||at<address||at-address>bytes.size()-sizeof(out))return false;
+        if(!readable||at==refusedAddress||at<address||at-address>bytes.size()-sizeof(out))return false;
         std::memcpy(&out,bytes.data()+at-address,sizeof(out));return true;
     };
     for(auto kind:{ImageKind::Official,ImageKind::PinnedProfiler104,ImageKind::CorrectedProfiler}){
@@ -48,7 +48,14 @@ static void TrampolineDescriptorContract(){
     Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"null parent");
     put(0xb0,expectedParent);put(8,uint64_t{0});
     Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"zero full name");
-    put(8,expectedName);readable=false;
+    put(8,expectedName);
+    // Partial read failures must not publish the successfully read half or
+    // leave a previously valid identity visible to the caller.
+    for(auto at:{address+8,address+0xb0}){
+        refusedAddress=at;parent=expectedParent;name=expectedName;
+        Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"partial descriptor read failure leaked identity");
+    }
+    refusedAddress=0;readable=false;
     Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"unreadable descriptor");
     std::cout<<"PASS CP2.31 class/global descriptor identity (all three images)\n";
 }
