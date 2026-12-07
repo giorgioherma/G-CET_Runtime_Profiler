@@ -841,8 +841,7 @@ internal static class FixedZeroEngineRuntime
                 ("afterExact", 4), ("afterWildcard", 6), ("exactRoute", 3),
                 ("wildcardRoute", 2), ("exactBucket", 8), ("seen", 3)
             }.All(p => Regex.Matches(mask, @"\b" + p.Name + @"\b").Count == p.Uses) &&
-            bucketStages.All(p => Count(raw, Native(p.Old)) == 1 ||
-                p.Old.Contains("invokeBucket(exactBucket", StringComparison.Ordinal));
+            bucketStages.All(p => Count(raw, Native(p.Old)) == 1);
         // A recognized partial specialization must never be stripped on a
         // foreign registry. Preserve the original and refuse that operation.
         if (!bucketProof && source.Contains("__gcetBucketActive", StringComparison.Ordinal))
