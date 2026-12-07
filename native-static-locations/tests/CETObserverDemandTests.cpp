@@ -1,11 +1,57 @@
 #include "CETObserverBinding.hpp"
 #include "CETObserverRequests.hpp"
+#include "CETDispatchIdentity.hpp"
+#include <cstring>
 #include <array>
 #include <cstdlib>
 #include <iostream>
 #include <thread>
 using namespace gcet::cet_dispatch;
 static void Check(bool pass,const char* why){if(!pass){std::cerr<<why<<'\n';std::abort();}}
+static void TrampolineDescriptorContract(){
+    constexpr uintptr_t address=0x1000,expectedParent=0x4000;
+    constexpr uint64_t expectedName=0x123456789abcdef0ull;
+    std::array<unsigned char,0xc0> bytes{};
+    auto put=[&](size_t offset,auto value){std::memcpy(bytes.data()+offset,&value,sizeof(value));};
+    put(8,expectedName);put(0xb0,expectedParent);
+    unsigned parentReads=0,allReads=0;
+    uintptr_t parent=0;uint64_t name=0;
+    bool readable=true;
+    auto read=[&](uintptr_t at,auto& out) noexcept {
+        ++allReads;
+        if(at==address+0xb0)++parentReads;
+        if(!readable||at<address||at-address>bytes.size()-sizeof(out))return false;
+        std::memcpy(&out,bytes.data()+at-address,sizeof(out));return true;
+    };
+    for(auto kind:{ImageKind::Official,ImageKind::PinnedProfiler104,ImageKind::CorrectedProfiler}){
+        for(uint32_t flags:{0u,1u,3u}){
+            put(0xa8,flags);
+            Check(ReadTrampolineTarget(kind,address,parent,name,read)&&
+                parent==expectedParent&&name==expectedName,"valid CP2.31 class descriptor");
+        }
+        // Aligned nonzero decoy registration index/padding must not be
+        // read or treated as a parent even when it resembles a class pointer.
+        put(0xa8,uint32_t{2});parentReads=0;
+        Check(!ReadTrampolineTarget(kind,address,parent,name,read)&&!parent&&!name&&!parentReads,
+            "non-native static/global descriptor read as class parent");
+    }
+    put(0xa8,uint32_t{1});
+    allReads=0;
+    Check(!ReadTrampolineTarget(ImageKind::Unknown,address,parent,name,read)&&!allReads,"unknown image descriptor");
+    for(auto invalid:{uintptr_t{0},address+1,UINTPTR_MAX-7}){
+        allReads=0;
+        Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,invalid,parent,name,read)&&!allReads,"invalid descriptor address");
+    }
+    put(0xb0,expectedParent+1);
+    Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"unaligned parent");
+    put(0xb0,uintptr_t{0});
+    Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"null parent");
+    put(0xb0,expectedParent);put(8,uint64_t{0});
+    Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"zero full name");
+    put(8,expectedName);readable=false;
+    Check(!ReadTrampolineTarget(ImageKind::CorrectedProfiler,address,parent,name,read)&&!parent&&!name,"unreadable descriptor");
+    std::cout<<"PASS CP2.31 class/global descriptor identity (all three images)\n";
+}
 static void CrossThreadSole(){
     DispatchEpoch epoch;
     ObserverBinding binding(epoch);
@@ -171,6 +217,7 @@ static void SealedBefore(){
     m.ResetAfterLockedClear();Check(epoch.CompleteLockedClear()&&!m.CanBypassSealed(appended),"no stale seal after Clear");
 }
 int main(){
+    TrampolineDescriptorContract();
     SameTargetRequests();SealedBefore();
     CrossThreadSole();MultipleSole();ExactBeforeMembership();
     DispatchEpoch epoch;
