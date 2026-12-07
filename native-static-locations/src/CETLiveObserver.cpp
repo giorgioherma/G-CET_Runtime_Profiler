@@ -80,7 +80,8 @@ bool Root(Session& s) noexcept {
 template<class Identity>
 bool Target(Session& s,const Identity& id,uintptr_t& parent,uint64_t& name)noexcept {
     if(!id||id.scripting!=s.root+OwnerLayout::ScriptingOffset)return false;
-    return Read(id.trampoline+8,name)&&Read(id.trampoline+0xb0,parent)&&parent&&name;
+    return ReadTrampolineTarget(s.layout->kind,id.trampoline,parent,name,
+        [](uintptr_t address,auto& value) noexcept{return Read(address,value);});
 }
 // All request operations are cold and serialized; never hold this lock
 // across original CET execution or an exclusive CET lease acquisition.
