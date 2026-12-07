@@ -1,3 +1,11 @@
+## 2026-12-07 — CP2.31 native interaction regression (owner live isolation)
+
+Owner reports world-load freeze/crash with active G-Controller and G-Engine #131, but the same save loads with KeepEnabled=1 (controller hooks bypassed) or with G-Engine removed and controller active. Failed runs reported PS slot 257 dormancy/first neutral suppression. Prior dump analysis reported corrected CET profiler #114, engine scripted-property initialization write AV. Root cause and exact failing instruction remain unproven; do not treat successful independent component tests as a correctness proof. Obtain failed-run G-Engine log and exact ASI identity as needed.
+
+Compared native #130 source 8720c5234a4e347ac237a2684bffba7b7a093cbe to #131 source 31e7323b2bbb32bfbc15aa081b9371eee4e66e6e. Implementation delta is corrected profiler identity/layout, RDI Before/R12 After iterator recovery and gate emission; native producers, plugin lifecycle and existing official/pinned profiler adapters unchanged. G-Controller hooks target game EXE/input DLL, observer gates target CET ASI; no direct patch-target overlap found. #47 and #131 green, but static/mapped-image and synthetic fixture evidence does not exercise the integrated live world-load condition.
+
+Next discriminating test: existing #130 artifact 15356638379 (run 46376850877 green 2/2; Windows job 141706270173 verified DLL SHA256 dcac93d1ea1cc06b02d0fcc26a50074301eb8781e4e723080a6494d183ee33d5), replace only winning G-Engine.dll with game closed and backup retained; KeepEnabled=0, same save, exact corrected #114 ASI unchanged (SHA256 97abf835e1a6717b1b1c855632d6346937c822fd444be819a93a51394bfbe6fa). #130 deliberately refuses this ASI's native observer attachment through existing image admission while retaining Project A producers and Lua fallbacks. If loading succeeds, isolate the corrected-image observer attachment path; if failure persists, investigate shared native services/queue interaction. This is diagnostic only, not a shipping rollback or proof of root cause. No executable code, CI, generator, pins, release, CP2.5 or profiler changes. Preserve mandatory controller delivery and eight-second policy.
+
 # Latest native checkpoint — 2026-11-26
 
 - [#101 GREEN 2/2](https://github.com/giorgioherma/G-CET_Runtime_Profiler/actions/runs/45738917761), baseline 9bf6ce7120aa12215db275cf9be667c1e074fa98.
