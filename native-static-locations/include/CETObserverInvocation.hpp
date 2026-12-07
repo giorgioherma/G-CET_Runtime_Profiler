@@ -52,7 +52,14 @@ inline __declspec(noinline) BeforeFrameResult CaptureBeforeInvocation(
                 if(!ObserverStackWord(slot,low,high))return {};
                 if(*reinterpret_cast<const uintptr_t*>(slot)!=chain)
                     return {BeforeFrameStatus::WrongChain,0};
-                return {BeforeFrameStatus::Found,static_cast<uintptr_t>(context.Rsi)};
+                uintptr_t iterator=0;
+                switch(target.iterator){
+                    case ObserverIterator::Rsi: iterator=context.Rsi;break;
+                    case ObserverIterator::Rdi: iterator=context.Rdi;break;
+                    case ObserverIterator::R12: iterator=context.R12;break;
+                    default:return {BeforeFrameStatus::UnsupportedFrame,0};
+                }
+                return {BeforeFrameStatus::Found,iterator};
             }
             if(entry){
                 PVOID data=nullptr;DWORD64 establisher=0;

@@ -28,7 +28,7 @@ struct OwnerLayout {
 };
 // Two independently matched PE/PDB images, one external gate. Native
 // image identity is separate from mod-source eligibility.
-enum class ImageKind : uint8_t { Unknown, Official, PinnedProfiler104 };
+enum class ImageKind : uint8_t { Unknown, Official, PinnedProfiler104, CorrectedProfiler };
 struct DispatchSite {
     uint32_t guard,active,empty,start,end,unwind;
     bool r15;
@@ -65,11 +65,25 @@ inline constexpr DispatchImageLayout PinnedProfilerImage{
          {0x41,0x80,0x7e,0x70,0,0x0f,0x85,0xea,0x07,0,0}}
     }}
 };
+// Exact corrected CET 1.37.1 profiler, matched build #114 PE/PDB.
+inline constexpr DispatchImageLayout CorrectedProfilerImage{
+    ImageKind::CorrectedProfiler,"97abf835e1a6717b1b1c855632d6346937c822fd444be819a93a51394bfbe6fa",
+    0x141e000,0x13bdab0,0x13bdaf0,0x1148d0,0x113292,0x113250,0x6ce1e8,0x5b5e36,0x5b58d0,
+    {0x90,0x49,0x8b,0x5e,0x30},
+    {{
+        {0x11370f,0x11371a,0x113ca9,0x113470,0x113d42,0x6ce228,true,
+         {0x41,0x80,0x7f,0x70,0,0x0f,0x85,0x8f,0x05,0,0}},
+        {0x114004,0x11400f,0x1147f9,0x113d50,0x1148c1,0x6ce2f8,false,
+         {0x41,0x80,0x7e,0x70,0,0x0f,0x85,0xea,0x07,0,0}}
+    }}
+};
 // Matched ExecuteChain frame and actual protected Lua invocation return
 // sites. These are admission data for cold stack discovery, not skip edges.
+enum class ObserverIterator : uint8_t { Rsi, Rdi, R12 };
 struct BeforeInvocationFrame {
     uint32_t start,end,unwind,chainStackOffset;
     std::array<uint32_t,2> returns;
+    ObserverIterator iterator=ObserverIterator::Rsi;
 };
 inline constexpr BeforeInvocationFrame OfficialBeforeFrame{
     0x1092d0,0x109fab,0x675380,0x68,{0x109462,0x1094ec}
@@ -84,19 +98,28 @@ inline constexpr BeforeInvocationFrame OfficialAfterFrame{
 inline constexpr BeforeInvocationFrame PinnedProfilerAfterFrame{
     0x1147e0,0x11545a,0x6ce410,0x58,{0x1150bf,0x115162}
 };
+inline constexpr BeforeInvocationFrame CorrectedProfilerBeforeFrame{
+    0x1148d0,0x115898,0x6ce3c8,0x58,{0x114a2c,0x114b93},ObserverIterator::Rdi
+};
+inline constexpr BeforeInvocationFrame CorrectedProfilerAfterFrame{
+    0x1148d0,0x115898,0x6ce3c8,0x58,{0x115362,0x115542},ObserverIterator::R12
+};
 inline constexpr const BeforeInvocationFrame* AfterFrame(ImageKind kind)noexcept{
     return kind==ImageKind::Official?&OfficialAfterFrame:
-           kind==ImageKind::PinnedProfiler104?&PinnedProfilerAfterFrame:nullptr;
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerAfterFrame:
+           kind==ImageKind::CorrectedProfiler?&CorrectedProfilerAfterFrame:nullptr;
 }
 inline constexpr const BeforeInvocationFrame* BeforeFrame(ImageKind kind)noexcept{
     return kind==ImageKind::Official?&OfficialBeforeFrame:
-           kind==ImageKind::PinnedProfiler104?&PinnedProfilerBeforeFrame:nullptr;
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerBeforeFrame:
+           kind==ImageKind::CorrectedProfiler?&CorrectedProfilerBeforeFrame:nullptr;
 }
 // Exact compiled Before loop entry and original iterator-advance edge.
 struct IndividualBeforeSite {
     uint32_t guard,active,next,getter;
     uint8_t length;
     std::array<uint8_t,6> stock;
+    ObserverIterator iterator=ObserverIterator::Rsi;
 };
 inline constexpr IndividualBeforeSite OfficialIndividualBefore{
     0x1093e0,0x1093e6,0x10961c,0,6,{0x48,0x8b,0x3e,0x8b,0x47,0x10}
@@ -110,17 +133,26 @@ inline constexpr IndividualBeforeSite OfficialIndividualAfter{
 inline constexpr IndividualBeforeSite PinnedProfilerIndividualAfter{
     0x115090,0x115095,0x1152a5,0xa36f0,5,{0xe8,0x5b,0xe6,0xf8,0xff,0}
 };
+inline constexpr IndividualBeforeSite CorrectedProfilerIndividualBefore{
+    0x114a06,0x114a0b,0x114cf4,0xa37a0,5,{0xe8,0x95,0xed,0xf8,0xff},ObserverIterator::Rdi
+};
+inline constexpr IndividualBeforeSite CorrectedProfilerIndividualAfter{
+    0x115330,0x115335,0x1156d1,0xa37a0,5,{0xe8,0x6b,0xe4,0xf8,0xff},ObserverIterator::R12
+};
 inline constexpr const IndividualBeforeSite* IndividualAfter(ImageKind kind)noexcept{
     return kind==ImageKind::Official?&OfficialIndividualAfter:
-           kind==ImageKind::PinnedProfiler104?&PinnedProfilerIndividualAfter:nullptr;
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerIndividualAfter:
+           kind==ImageKind::CorrectedProfiler?&CorrectedProfilerIndividualAfter:nullptr;
 }
 inline constexpr const IndividualBeforeSite* IndividualBefore(ImageKind kind)noexcept{
     return kind==ImageKind::Official?&OfficialIndividualBefore:
-           kind==ImageKind::PinnedProfiler104?&PinnedProfilerIndividualBefore:nullptr;
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerIndividualBefore:
+           kind==ImageKind::CorrectedProfiler?&CorrectedProfilerIndividualBefore:nullptr;
 }
 inline constexpr const DispatchImageLayout* ImageLayout(ImageKind kind) noexcept {
     return kind==ImageKind::Official?&OfficialImage:
-           kind==ImageKind::PinnedProfiler104?&PinnedProfilerImage:nullptr;
+           kind==ImageKind::PinnedProfiler104?&PinnedProfilerImage:
+           kind==ImageKind::CorrectedProfiler?&CorrectedProfilerImage:nullptr;
 }
 enum class OwnerStatus : int32_t {
     AbsentModule = 0, ReadySnapshot = 1, NotInitialized = 2,

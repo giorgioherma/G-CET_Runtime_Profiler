@@ -35,6 +35,13 @@ constexpr Range kProfilerRanges[] = {
     {0x6ce230,0x6ce258,false},{0x6ce270,0x6ce2a0,false},
     {0x6ce340,0x6ce370,false},{0x6ce410,0x6ce434,false},{0x186b50,0x186b60}
 };
+constexpr Range kCorrectedProfilerRanges[] = {
+    {0x113470,0x113d42},{0x113d50,0x1148c1},
+    {0x1148d0,0x115898},{0xa37a0,0xa3812},{0x1169c0,0x1169d0},
+    {0x113250,0x113297},{0x5b58d0,0x5b594f},{0x5b5e36,0x5b5e3c},
+    {0x6ce1e8,0x6ce214,false},{0x6ce228,0x6ce250,false},
+    {0x6ce2f8,0x6ce320,false},{0x6ce3c8,0x6ce3f0,false},{0x187430,0x187440}
+};
 struct ModuleRef {
     HMODULE value = nullptr;
     ~ModuleRef(){ if(value) FreeLibrary(value); }
@@ -52,7 +59,7 @@ const DispatchImageLayout* IdentifyFile(std::vector<unsigned char>& bytes) {
         static_cast<ULONG>(bytes.size()),digest.data(),static_cast<ULONG>(digest.size()))!=0)
         throw std::runtime_error("SHA256 failed");
     constexpr char digits[]="0123456789abcdef";
-    for(auto* layout:{&OfficialImage,&PinnedProfilerImage}){
+    for(auto* layout:{&OfficialImage,&PinnedProfilerImage,&CorrectedProfilerImage}){
         bool same=true;
         for(size_t i=0;i<digest.size();++i)
             if(layout->sha256[i*2]!=digits[digest[i]>>4]||layout->sha256[i*2+1]!=digits[digest[i]&15]){
@@ -186,7 +193,8 @@ Identity CheckImage(const std::filesystem::path& file,const void* mappedImage,Pr
             sizeof(IMAGE_FILE_HEADER)+nt.FileHeader.SizeOfOptionalHeader;
         stage("mapped dispatch code");
         const std::span<const Range> ranges=layout->kind==ImageKind::Official?
-            std::span<const Range>(kOfficialRanges):std::span<const Range>(kProfilerRanges);
+            std::span<const Range>(kOfficialRanges):layout->kind==ImageKind::CorrectedProfiler?
+            std::span<const Range>(kCorrectedProfilerRanges):std::span<const Range>(kProfilerRanges);
         for(auto range:ranges){
             bool found=false;
             for(uint16_t i=0;i<nt.FileHeader.NumberOfSections;++i){

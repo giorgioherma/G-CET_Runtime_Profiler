@@ -4,6 +4,7 @@
 // A production installer must establish lock, identity, address range,
 // unwind/EH, thread quiescence and complete restoration independently.
 #include "CETObserverBinding.hpp"
+#include "CETDispatchIdentity.hpp"
 #include <initializer_list>
 #include <stdexcept>
 #include <vector>
@@ -197,7 +198,8 @@ public:
     StacklessGate(uintptr_t base,const IndividualObserverBindings<Capacity>& bindings,
                   const DispatchEpoch& epoch,uintptr_t activeEdge,uintptr_t nextEdge,
                   uint8_t chainStackOffset=0x68,uintptr_t originalGetter=0,
-                  ObserverPhase observerPhase=ObserverPhase::Before)
+                  ObserverPhase observerPhase=ObserverPhase::Before,
+                  ObserverIterator iterator=ObserverIterator::Rsi)
         :base_(base),r15_(false){
         using Entry=typename IndividualObserverBindings<Capacity>::Entry;
         static_assert(std::is_standard_layout_v<Entry> && sizeof(Entry)<=127 && Capacity<=0x7fffffff);
@@ -213,6 +215,16 @@ public:
         const auto depth=reinterpret_cast<uintptr_t>(&epoch.ClearDepthWord());
         // Official CET loads the Context into RDI. The profiler uses RDI
         // for original lifetime flags: never overwrite it on that image.
+        if(!originalGetter&&iterator!=ObserverIterator::Rsi)
+            throw std::invalid_argument("unsupported stock iterator");
+        auto loadContext=[&](bool rcx){
+            switch(iterator){
+                case ObserverIterator::Rsi: Bytes(rcx?std::initializer_list<uint8_t>{0x48,0x8b,0x0e}:std::initializer_list<uint8_t>{0x48,0x8b,0x06});break;
+                case ObserverIterator::Rdi: Bytes(rcx?std::initializer_list<uint8_t>{0x48,0x8b,0x0f}:std::initializer_list<uint8_t>{0x48,0x8b,0x07});break;
+                case ObserverIterator::R12: Bytes(rcx?std::initializer_list<uint8_t>{0x49,0x8b,0x0c,0x24}:std::initializer_list<uint8_t>{0x49,0x8b,0x04,0x24});break;
+                default:throw std::invalid_argument("unsupported profiler iterator");
+            }
+        };
         if(!originalGetter)Bytes({0x48,0x8b,0x3e});
         CmpZero(sleeping,true);E();
         CmpZero(depth,true);NE();
@@ -225,11 +237,11 @@ public:
         Bytes({0x48,0x3b,0x41,0x68});Branch(0x87,fallback_);
         // Same direct-mapped index as IndividualObserverBindings::Index.
         // Phase is a compile-time island property, never a Lua predicate.
-        if(originalGetter)Bytes({0x48,0x8b,0x06});
+        if(originalGetter)loadContext(false);
         else Bytes({0x48,0x89,0xf8});
         Bytes({0x48,0xc1,0xe8,4});
         Bytes({0x48,0x8b,0x4c,0x24,chainStackOffset,0x48,0xc1,0xe9,4,0x48,0x31,0xc8});
-        if(originalGetter)Bytes({0x48,0x8b,0x0e});
+        if(originalGetter)loadContext(true);
         else Bytes({0x48,0x89,0xf9});
         Bytes({0x48,0xc1,0xe9,13,0x48,0x31,0xc8});
         if(observerPhase==ObserverPhase::After){
@@ -241,7 +253,7 @@ public:
         // Acquire-published sleep precedes any immutable identity read.
         Bytes({0x48,0x83,0x78,static_cast<uint8_t>(authorized),0});E();
         if(originalGetter){
-            Bytes({0x48,0x8b,0x0e,0x48,0x39,0x48,static_cast<uint8_t>(context)});NE();
+            loadContext(true);Bytes({0x48,0x39,0x48,static_cast<uint8_t>(context)});NE();
         }else{
             Bytes({0x48,0x39,0x78,static_cast<uint8_t>(context)});NE();
         }

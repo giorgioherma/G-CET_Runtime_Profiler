@@ -82,8 +82,10 @@ int wmain(int argc,wchar_t** argv){
         if(argc==1){std::cout<<"Absent-module probe PASS\n";return 0;}
         Check(argc==2||argc==3,"expected exact official ASI or pinned profiler path");
         using namespace gcet::cet_dispatch;
-        const auto expected=argc==3?ImageKind::PinnedProfiler104:ImageKind::Official;
-        Check(argc!=3||std::wstring(argv[2])==L"profiler","unknown expected image kind");
+        const std::wstring variant=argc==3?argv[2]:L"official";
+        const auto expected=variant==L"corrected"?ImageKind::CorrectedProfiler:
+            variant==L"profiler"?ImageKind::PinnedProfiler104:ImageKind::Official;
+        Check(variant==L"official"||variant==L"profiler"||variant==L"corrected","unknown expected image kind");
         const auto* layout=ImageLayout(expected);
         std::filesystem::path path(argv[1]);
         File file{CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr)};

@@ -98,6 +98,18 @@ jobs:
           $dll = Join-Path $profiler 'cyber_engine_tweaks.PROFILER.dll'
           & 'build/identity-preflight/Release/gcet_cet_dispatch_identity_test.exe' $dll profiler
           if ($LASTEXITCODE -ne 0) { throw 'Pinned profiler mapped-image contract failed' }
+      - name: Verify corrected profiler mapped image with exact adapter
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $profiler = Join-Path $env:RUNNER_TEMP 'corrected-profiler-identity'
+          gh run download 47712460766 --repo ${{ github.repository }} --name gcet-native-experimental-scalar-observations --dir $profiler
+          if ($LASTEXITCODE -ne 0) { throw 'Corrected profiler download failed' }
+          $dll = Join-Path $profiler 'cyber_engine_tweaks.PROFILER.dll'
+          & 'build/identity-preflight/Release/gcet_cet_dispatch_identity_test.exe' $dll corrected
+          if ($LASTEXITCODE -ne 0) { throw 'Corrected profiler mapped-image contract failed' }
       - name: Compile RED4ext DLL against pinned SDK
         shell: pwsh
         run: |

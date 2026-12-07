@@ -71,7 +71,8 @@ void MultiInvoke(MultiArgs* a,uintptr_t context,uint32_t tag){
     if(a->record){Check(a->used<a->trace.size(),"trace overflow");a->trace[a->used++]=tag;}
     if(a->wake&&tag==0)Check(a->data->bindings.SetDemand(GetCurrentThreadId(),a->handles[2],true),"same-dispatch wake");
 }
-void IndividualLoop(ObserverPhase observerPhase=ObserverPhase::Before){
+void IndividualLoop(ObserverPhase observerPhase=ObserverPhase::Before,
+                    ObserverIterator profiledIterator=ObserverIterator::Rsi){
     auto* p=static_cast<uint8_t*>(VirtualAlloc(nullptr,65536,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Check(p!=nullptr,"multi-context fixture arena");
     auto* data=new(p+4096) MultiData;
@@ -82,6 +83,7 @@ void IndividualLoop(ObserverPhase observerPhase=ObserverPhase::Before){
     Dispatch run[4]{};
     for(int i=0;i<4;++i){
         const bool profiled=i>=2,guarded=(i&1)!=0;
+        const auto iterator=profiled?profiledIterator:ObserverIterator::Rsi;
         const uint8_t chainSlot=profiled?0x58:0x68;
         auto* e=p+i*1024;auto* loop=e+64;auto* active=e+128;auto* tail=e+192;auto* exit=e+256;
         auto* island=e+320;auto* getter=e+768;auto* fail=e+288;
@@ -90,12 +92,18 @@ void IndividualLoop(ObserverPhase observerPhase=ObserverPhase::Before){
         auto jump=[&](uint8_t* at,uint8_t* dst){*at=0xe9;WriteRelative(at+1,reinterpret_cast<uintptr_t>(dst));};
         // Three saved registers + 128-byte frame preserve Win64 alignment,
         // original stack slot +0x68 and callback home-space.
-        auto* b=emit(e,{0x57,0x56,0x53,0x48,0x81,0xec,0x80,0,0,0,
-            0x48,0x89,0xcb,0x48,0x8b,0x03,0x48,0x89,0x44,0x24,chainSlot,
-            0x48,0x8b,0x73,0x08,0x48,0x8b,0x43,0x10,0x48,0x89,0x44,0x24,0x70,
-            0x48,0x39,0xc6,0x0f,0x84,0,0,0,0});
+        auto* b=emit(e,{0x57,0x56,0x53,0x41,0x54,0x41,0x55,0x48,0x81,0xec,0x80,0,0,0,
+            0x48,0x89,0xcb,0x48,0x8b,0x03,0x48,0x89,0x44,0x24,chainSlot});
+        if(iterator==ObserverIterator::Rdi)b=emit(b,{0x48,0x8b,0x7b,0x08});
+        else if(iterator==ObserverIterator::R12)b=emit(b,{0x4c,0x8b,0x63,0x08});
+        else b=emit(b,{0x48,0x8b,0x73,0x08});
+        b=emit(b,{0x48,0x8b,0x43,0x10,0x48,0x89,0x44,0x24,0x70});
+        if(iterator==ObserverIterator::Rdi)b=emit(b,{0x48,0x39,0xc7});
+        else if(iterator==ObserverIterator::R12)b=emit(b,{0x49,0x39,0xc4});
+        else b=emit(b,{0x48,0x39,0xc6});
+        b=emit(b,{0x0f,0x84,0,0,0,0});
         WriteRelative(b-4,reinterpret_cast<uintptr_t>(exit));
-        if(profiled)b=emit(b,{0xbf,0x78,0x56,0x34,0x12}); // original nonvolatile lifetime flags
+        if(profiled)b=emit(b,{iterator==ObserverIterator::Rdi?uint8_t{0xbe}:uint8_t{0xbf},0x78,0x56,0x34,0x12}); // original nonvolatile lifetime flags
         jump(b,loop);
         if(!guarded){
             if(profiled){auto* x=emit(loop,{0xe8,0,0,0,0});WriteRelative(x-4,reinterpret_cast<uintptr_t>(getter));jump(x,active);}
@@ -104,7 +112,7 @@ void IndividualLoop(ObserverPhase observerPhase=ObserverPhase::Before){
             jump(loop,island);
             StacklessGate gate(reinterpret_cast<uintptr_t>(island),data->bindings,data->epoch,
                 reinterpret_cast<uintptr_t>(active),reinterpret_cast<uintptr_t>(tail),chainSlot,
-                profiled?reinterpret_cast<uintptr_t>(getter):0,observerPhase);
+                profiled?reinterpret_cast<uintptr_t>(getter):0,observerPhase,iterator);
             Check(gate.Code().size()<448,"individual gate capacity");
             Check(bool(gate.RelocatedReturn())==profiled,"relocated getter return identity");
             std::memcpy(island,gate.Code().data(),gate.Code().size());
@@ -114,17 +122,23 @@ void IndividualLoop(ObserverPhase observerPhase=ObserverPhase::Before){
         if(profiled){
             b=emit(active,{0x3d,0x26,0x59,0x41,0x31,0x0f,0x85,0,0,0,0});
             WriteRelative(b-4,reinterpret_cast<uintptr_t>(fail)); // original getter RAX preserved
-            b=emit(b,{0x48,0x8b,0x16,0x44,0x8b,0x42,0x10,0x48,0x89,0xd9,0xff,0x53,0x18});
+            if(iterator==ObserverIterator::Rdi)b=emit(b,{0x48,0x8b,0x17});
+            else if(iterator==ObserverIterator::R12)b=emit(b,{0x49,0x8b,0x14,0x24});
+            else b=emit(b,{0x48,0x8b,0x16});
+            b=emit(b,{0x44,0x8b,0x42,0x10,0x48,0x89,0xd9,0xff,0x53,0x18});
         }else b=emit(active,{0x48,0x89,0xd9,0x48,0x89,0xfa,0x41,0x89,0xc0,0xff,0x53,0x18});
         jump(b,tail);
         b=tail;
         if(profiled){
-            b=emit(b,{0x81,0xff,0x78,0x56,0x34,0x12,0x0f,0x85,0,0,0,0});
+            b=emit(b,{0x81,iterator==ObserverIterator::Rdi?uint8_t{0xfe}:uint8_t{0xff},0x78,0x56,0x34,0x12,0x0f,0x85,0,0,0,0});
             WriteRelative(b-4,reinterpret_cast<uintptr_t>(fail)); // RDI untouched on both edges
         }
-        b=emit(b,{0x48,0x83,0xc6,0x08,0x48,0x3b,0x74,0x24,0x70,0x0f,0x85,0,0,0,0});
+        if(iterator==ObserverIterator::Rdi)b=emit(b,{0x48,0x83,0xc7,0x08,0x48,0x3b,0x7c,0x24,0x70});
+        else if(iterator==ObserverIterator::R12)b=emit(b,{0x49,0x83,0xc4,0x08,0x4c,0x3b,0x64,0x24,0x70});
+        else b=emit(b,{0x48,0x83,0xc6,0x08,0x48,0x3b,0x74,0x24,0x70});
+        b=emit(b,{0x0f,0x85,0,0,0,0});
         WriteRelative(b-4,reinterpret_cast<uintptr_t>(loop));jump(b,exit);
-        emit(exit,{0x48,0x81,0xc4,0x80,0,0,0,0x5b,0x5e,0x5f,0xc3});
+        emit(exit,{0x48,0x81,0xc4,0x80,0,0,0,0x41,0x5d,0x41,0x5c,0x5b,0x5e,0x5f,0xc3});
         run[i]=reinterpret_cast<Dispatch>(e);
     }
     DWORD old=0;Check(VirtualProtect(p,4096,PAGE_EXECUTE_READ,&old)!=0,"individual RX code");
@@ -234,20 +248,23 @@ __declspec(noinline) uintptr_t ColdProbe(ColdProbeArgs* a){
     a->result=CaptureBeforeInvocation(a->image,a->frame,a->chain);
     return a->result.iterator;
 }
-void ColdInvocationFrame(){
+void ColdInvocationFrame(ObserverIterator iterator=ObserverIterator::Rsi){
     auto* p=static_cast<uint8_t*>(VirtualAlloc(nullptr,4096,MEM_RESERVE|MEM_COMMIT,PAGE_READWRITE));
     Check(p!=nullptr,"cold frame arena");
     // Preserve RSI, allocate actual Win64 shadow space + chain slot.
     // RCX=chain, RDX=iterator, R8=probe. Call into real C++ unwinder.
-    const uint8_t code[]={0x56,0x48,0x83,0xec,0x30,
+    uint8_t code[]={0x40,0x56,0x48,0x83,0xec,0x30,
         0x48,0x8b,0xf2,0x48,0x89,0x4c,0x24,0x28,0x49,0x8b,0xc8,
         0x48,0xb8,0,0,0,0,0,0,0,0,0xff,0xd0,
-        0x48,0x83,0xc4,0x30,0x5e,0xc3};
+        0x48,0x83,0xc4,0x30,0x40,0x5e,0xc3};
+    uint8_t reg=6;
+    if(iterator==ObserverIterator::Rdi){code[1]=0x57;code[8]=0xfa;code[34]=0x5f;reg=7;}
+    if(iterator==ObserverIterator::R12){code[0]=0x41;code[1]=0x54;code[6]=0x4c;code[8]=0xe2;code[33]=0x41;code[34]=0x5c;reg=12;}
     std::memcpy(p,code,sizeof(code));
     const auto fn=reinterpret_cast<uintptr_t>(&ColdProbe);
-    std::memcpy(p+18,&fn,8);
+    std::memcpy(p+19,&fn,8);
     // UWOP_ALLOC_SMALL 48; UWOP_PUSH_NONVOL RSI. Both prologue ops proved.
-    const uint8_t unwind[]={1,5,2,0,5,0x52,1,0x60};
+    const uint8_t unwind[]={1,6,2,0,6,0x52,2,static_cast<uint8_t>(reg<<4)};
     std::memcpy(p+128,unwind,sizeof(unwind));
     RUNTIME_FUNCTION function{0,static_cast<DWORD>(sizeof(code)),128};
     DWORD old=0;Check(VirtualProtect(p,4096,PAGE_EXECUTE_READ,&old)!=0,"cold frame RX");
@@ -255,12 +272,12 @@ void ColdInvocationFrame(){
     Check(RtlAddFunctionTable(&function,1,reinterpret_cast<DWORD64>(p))!=0,"cold frame unwind table");
     using Invoke=uintptr_t(*)(uintptr_t,uintptr_t,ColdProbeArgs*);
     auto invoke=reinterpret_cast<Invoke>(p);
-    ColdProbeArgs a{reinterpret_cast<uintptr_t>(p),0x1000,{0,static_cast<uint32_t>(sizeof(code)),128,0x28,{28,28}}};
+    ColdProbeArgs a{reinterpret_cast<uintptr_t>(p),0x1000,{0,static_cast<uint32_t>(sizeof(code)),128,0x28,{29,29},iterator}};
     Check(invoke(0x1000,0x4008,&a)==0x4008&&a.result.status==BeforeFrameStatus::Found,"actual unwind recovers iterator and saved chain");
     Check(invoke(0x2000,0x4008,&a)==0&&a.result.status==BeforeFrameStatus::WrongChain,"wrong innermost chain refused");
-    a.frame.returns={29,29};
+    a.frame.returns={30,30};
     Check(invoke(0x1000,0x4008,&a)==0&&a.result.status==BeforeFrameStatus::WrongInvocation,"unapproved return address refused");
-    a.frame.returns={28,28};a.frame.unwind=132;
+    a.frame.returns={29,29};a.frame.unwind=132;
     Check(invoke(0x1000,0x4008,&a)==0&&a.result.status==BeforeFrameStatus::UnsupportedFrame,"foreign unwind layout refused");
     Check(RtlDeleteFunctionTable(&function)!=0,"cold frame unwind retirement");
     VirtualFree(p,0,MEM_RELEASE);
@@ -305,6 +322,10 @@ int main(){
     ColdInvocationFrame();
     IndividualLoop();
     IndividualLoop(ObserverPhase::After);
+    ColdInvocationFrame(ObserverIterator::Rdi);
+    ColdInvocationFrame(ObserverIterator::R12);
+    IndividualLoop(ObserverPhase::Before,ObserverIterator::Rdi);
+    IndividualLoop(ObserverPhase::After,ObserverIterator::R12);
     Check(__readgsqword(0x48)==GetCurrentThreadId(),"TEB owner thread identity");
     Arena a;Check(a.p!=nullptr,"allocate research gate arena");
     auto* d=new(a.p+GuardArena::CodeBytes) Data;

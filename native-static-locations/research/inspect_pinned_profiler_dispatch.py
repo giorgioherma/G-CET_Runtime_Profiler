@@ -18,9 +18,82 @@ from inspect_cet_dispatch import (
 # Exact already-pinned profiler native #104, verified owner artifact.
 EXPECTED_DLL = "9408a598fc5d3bc4f38f6a6cb78e0639eb829291aeb93d16dedcbe118b241045"
 
-def inspect(asi, symbols, pdbutil):
+CORRECTED_DLL = "97abf835e1a6717b1b1c855632d6346937c822fd444be819a93a51394bfbe6fa"
+
+def prove_corrected_loops(pe,pdb,ins,start,end,unwind):
+    from capstone import CS_AC_WRITE, CS_GRP_RET
+    from capstone.x86_const import X86_OP_MEM, X86_REG_RSP, X86_REG_RBP
+    by={i.address:i for i in ins}
+    require((start,end,unwind)==(0x1148d0,0x115898,0x6ce3c8),"corrected ExecuteChain extent changed")
+    def exact(at,raw):
+        require(pe.read_rva(at,len(bytes.fromhex(raw))).hex()==raw,f"corrected instruction proof changed at {at:#x}")
+    exact(0x114914,"48894c2458")
+    exact(0x1149c8,"488b7b1848897d18")
+    exact(0x114b87,"488b7d18")
+    exact(0x11528f,"488b5c2458")
+    exact(0x115301,"4c8b6338")
+    exact(0xa37a0,"4883ec288b0dd281310165488b0425580000")
+    for i in ins:
+        if not 0x114914<i.address<0x1156d1:continue
+        for op in i.operands:
+            if op.type==X86_OP_MEM and op.access&CS_AC_WRITE and op.mem.base in (X86_REG_RSP,X86_REG_RBP):
+                off=op.mem.disp+(0x100 if op.mem.base==X86_REG_RBP else 0)
+                require(off+op.size<=0x58 or off>=0x60,f"saved chain overwritten {i.address:#x}")
+                if 0x1149cc<i.address<0x114cf4:
+                    require(off+op.size<=0x118 or off>=0x120,f"saved Before iterator overwritten {i.address:#x}")
+    def unchanged(a,b,aliases):
+        for i in ins:
+            if a<=i.address<b:
+                require(not aliases.intersection(i.reg_name(x) for x in i.regs_access()[1]),
+                        f"iterator overwritten {i.address:#x}")
+    unchanged(0x1149cc,0x114a2c,{"rdi","edi","di","dil"})
+    unchanged(0x114b8b,0x114b93,{"rdi","edi","di","dil"})
+    unchanged(0x115305,0x1156d1,{"r12","r12d","r12w","r12b"})
+    getter=0xa37a0
+    callsymbols=[name for name,section,offset in pdb.public_records(pe)
+                 if 1<=section<=len(pe.sections) and pe.sections[section-1][2]+offset==0xa7910]
+    require(any("protected_function" in n for n in callsymbols),"corrected protected call PDB identity")
+    result={}
+    for phase,guard,tail,back,calls,raw,active,tailraw in (
+        ("before",0x114a06,0x114cf4,0x114d09,(0x114a27,0x114b8e),"e895edf8ff","0fb68888a400009080f9017422","4883c70848897d18483b7db0488b5de84c8b7c24780f85f1fcffff"),
+        ("after",0x115330,0x1156d1,0x1156dd,(0x11535d,0x11553d),"e86be4f8ff","0fb68888a400009080f9010f8491000000","4983c4084c3b65e8488b5d800f854dfcffff")):
+        exact(guard,raw);exact(guard+5,active);exact(tail,tailraw)
+        require(by[guard].operands[0].imm==getter,"getter target changed")
+        require(by[back].mnemonic=="jne" and by[back].operands[0].imm==(0x114a00 if phase=="before" else guard),"loop backedge changed")
+        require(not any(i.group(CS_GRP_JUMP) and i.operands and i.operands[0].type==X86_OP_IMM and guard<i.operands[0].imm<guard+5 for i in ins),"incoming branch inside getter")
+        returns=[]
+        for at in calls:
+            i=by[at]
+            require(i.group(CS_GRP_CALL) and i.operands[0].type==X86_OP_IMM and i.operands[0].imm==0xa7910,"corrected invocation target changed")
+            returns.append(hex(at+i.size))
+        def dead(entry,aliases,full,arg):
+            pending=[entry];seen=set()
+            while pending:
+                at=pending.pop()
+                if at in seen:continue
+                seen.add(at);i=by.get(at)
+                require(i is not None,"unknown successor")
+                rd,wr=i.regs_access()
+                require(not aliases.intersection(i.reg_name(x) for x in rd),f"scratch live at {at:#x}")
+                if full.intersection(i.reg_name(x) for x in wr):continue
+                if i.group(CS_GRP_CALL):
+                    require(not arg or i.operands[0].type==X86_OP_IMM and i.operands[0].imm==getter,"scratch argument not dead")
+                    continue
+                require(not i.group(CS_GRP_RET),"scratch reaches return")
+                if i.group(CS_GRP_JUMP):
+                    require(i.operands[0].type==X86_OP_IMM,"unknown jump")
+                    pending.append(i.operands[0].imm)
+                    if i.mnemonic=="jmp":continue
+                pending.append(at+i.size)
+        dead(tail,{"rax","eax","ax","al","ah"},{"rax","eax"},False)
+        dead(tail,{"rcx","ecx","cx","cl","ch"},{"rcx","ecx"},True)
+        result[phase]={"guard":hex(guard),"active":hex(guard+5),"next":hex(tail),"returns":returns,
+                       "iterator":"rdi" if phase=="before" else "r12"}
+    return result
+
+def inspect(asi, symbols, pdbutil, corrected=False):
     image, debug = asi.read_bytes(), symbols.read_bytes()
-    require(sha(image) == EXPECTED_DLL, "pinned profiler DLL identity mismatch")
+    require(sha(image) == (CORRECTED_DLL if corrected else EXPECTED_DLL), "pinned profiler DLL identity mismatch")
     pe, pdb = PE(image), PDB(debug)
     check_pair(pe, pdb)
     matches = {name: [] for name in TARGETS}
@@ -64,7 +137,7 @@ def inspect(asi, symbols, pdbutil):
             clear_start,clear_end=pe.function_extent(int(matches["Clear"][0]["rva"],16))
             body=list(cs.disasm(pe.read_rva(clear_start,clear_end-clear_start),clear_start))
             window=[x for x in body if candidate<=x.address<candidate+5]
-            require(candidate==0x1131a2 and pe.read_rva(candidate,5)==bytes.fromhex("90498b5e30"),
+            require(candidate==(0x113292 if corrected else 0x1131a2) and pe.read_rva(candidate,5)==bytes.fromhex("90498b5e30"),
                     "pinned profiler Clear span changed")
             require(len(window)==2 and window[0].address==candidate and window[0].mnemonic=="nop" and
                     window[1].mnemonic=="mov" and window[1].address+window[1].size==candidate+5,
@@ -121,12 +194,27 @@ def inspect(asi, symbols, pdbutil):
                           "instructions":len(body),"first":[item(x) for x in body[:20]],
                           "last":[item(x) for x in body[-12:]],
                           "calls":[item(x) for x in body if x.group(CS_GRP_CALL)]})
+        if corrected:
+            return prove_corrected_loops(pe,pdb,ins,start,end,unwind)
         frame=prove_before_invocation_frame(pe,pdb,ins,start,end,unwind,profiler=True)
         after=prove_after_invocation_frame(pe,pdb,ins,start,end,unwind,profiler=True)
         return {"after_invocation_frame":after,"extent":[hex(start),hex(end)],"unwind":hex(unwind),"loops":loops,
                 "before_invocation_frame":frame,"individual_identity_and_skip_edge_proven":False}
     require(stage("observer_loop_candidates", loop_candidates) is not None,
             "pinned profiler cold invocation frame proof failed")
+    if corrected:
+        for name in ("compiled_layout","pre_marshalling","lock_discovery","locked_paths","owner_embedding","exception_personalities","observer_loop_candidates"):
+            require(report["stages"].get(name,{}).get("status")=="EVIDENCE",f"corrected profiler proof absent: {name}")
+        owner=report["stages"]["owner_embedding"]["result"]
+        require(owner["cet_size"]==13272 and owner["override_relative_offset"]==11928 and
+                owner["mutex_relative_offset"]==12184 and owner["scripting_back_pointer_offset"]==248 and
+                owner["startup_marker_cet_offset"]==12216 and owner["singleton_slot"]=="0x13bdaf0" and
+                owner["root_singleton_candidates"][0]["pointer_rva"]=="0x13bdab0","corrected owner embedding changed")
+        require(sum(x["offset"] for x in owner["embedded_members"][:2])==11232,"corrected Scripting owner offset")
+        members=layouts["CallbackVectorMembership"]
+        require(members["element_stride"]==8 and members["context_pointer_offset"]==0 and
+                members["chain_relative"]["Before"]["_Myfirst"]==0x18 and
+                members["chain_relative"]["After"]["_Myfirst"]==0x38,"corrected callback membership changed")
     return report
 
 if __name__ == "__main__":
@@ -135,8 +223,9 @@ if __name__ == "__main__":
     parser.add_argument("pdb",type=Path)
     parser.add_argument("--pdbutil",required=True)
     parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument('--corrected',action='store_true')
     args=parser.parse_args()
-    report=inspect(args.asi,args.pdb,args.pdbutil)
+    report=inspect(args.asi,args.pdb,args.pdbutil,args.corrected)
     args.output.write_text(json.dumps(report,indent=2),encoding="utf-8")
     for key,value in report["stages"].items():
         print(key,value["status"],value.get("reason",""),flush=True)

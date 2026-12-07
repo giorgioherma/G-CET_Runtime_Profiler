@@ -319,12 +319,12 @@ bool PrepareCode(Session& s){
         const bool after=phase==ObserverPhase::After;
         const auto* individual=after?IndividualAfter(layout.kind):IndividualBefore(layout.kind);
         const auto* invocation=after?AfterFrame(layout.kind):BeforeFrame(layout.kind);
-        GuardRequire(individual&&invocation,"individual observer layout unavailable");
+        GuardRequire(individual&&invocation&&individual->iterator==invocation->iterator,"individual observer layout unavailable");
         GuardRequire(std::memcmp(image+individual->guard,individual->stock.data(),individual->length)==0,
                      "individual observer stock bytes changed");
         StacklessGate mixed(address+IndividualCode,s.arena->Individual(),s.arena->Epoch(),
             base+individual->active,base+individual->next,static_cast<uint8_t>(invocation->chainStackOffset),
-            individual->getter?base+individual->getter:0,phase);
+            individual->getter?base+individual->getter:0,phase,individual->iterator);
         GuardRequire(mixed.Code().size()<768,"individual gate capacity");
         std::memcpy(p+IndividualCode,mixed.Code().data(),mixed.Code().size());
         auto originalMixed=Original(base,individual->guard,invocation->start,invocation->unwind);
