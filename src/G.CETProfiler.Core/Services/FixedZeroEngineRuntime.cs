@@ -737,6 +737,29 @@ internal static class FixedZeroEngineRuntime
         string Native(string s) => s.Replace("\n", nl, StringComparison.Ordinal);
         static int Count(string s, string part) =>
             s.Split(part, StringSplitOptions.None).Length - 1;
+        var bucketStages = new (string Old, string New)[]
+        {
+            ("local wildcard = {}",
+             "local wildcard = { __gcetBucketActive = 0 }"),
+            ("local afterWildcard = {}",
+             "local afterWildcard = { __gcetBucketActive = 0 }"),
+            ("if not bucket then bucket = {}; exactRoute[name] = bucket end",
+             "if not bucket then bucket = { __gcetBucketActive = 0 }; exactRoute[name] = bucket end"),
+            ("            bucket[#bucket + 1] = entry",
+             "            bucket[#bucket + 1] = entry\n            if entry.active then bucket.__gcetBucketActive = bucket.__gcetBucketActive + 1 end"),
+            ("        if entry.active then\n            if phase == \"after\" then afterActive = afterActive - 1",
+             "        if entry.active then\n            for _, bucket in ipairs(buckets) do bucket.__gcetBucketActive = bucket.__gcetBucketActive - 1 end\n        end\n        if entry.active then\n            if phase == \"after\" then afterActive = afterActive - 1"),
+            ("        entry.active = active",
+             "        entry.active = active\n        for _, bucket in ipairs(buckets) do bucket.__gcetBucketActive = bucket.__gcetBucketActive + (active and 1 or -1) end"),
+            ("    if exactBucket == nil and #wildcard == 0 then return end",
+             "    if (not exactBucket or exactBucket.__gcetBucketActive == 0) and wildcard.__gcetBucketActive == 0 then return end"),
+            ("    if exactBucket == nil and #afterWildcard == 0 then return end",
+             "    if (not exactBucket or exactBucket.__gcetBucketActive == 0) and afterWildcard.__gcetBucketActive == 0 then return end"),
+            ("    invokeBucket(exactBucket, this, action, consumer, name, kind)\n    invokeBucket(wildcard, this, action, consumer, name, kind)",
+             "    if exactBucket and exactBucket.__gcetBucketActive > 0 then invokeBucket(exactBucket, this, action, consumer, name, kind) end\n    if wildcard.__gcetBucketActive > 0 then invokeBucket(wildcard, this, action, consumer, name, kind) end"),
+            ("    invokeBucket(exactBucket, this, action, consumer, name, kind)\n    invokeBucket(afterWildcard, this, action, consumer, name, kind)",
+             "    if exactBucket and exactBucket.__gcetBucketActive > 0 then invokeBucket(exactBucket, this, action, consumer, name, kind) end\n    if afterWildcard.__gcetBucketActive > 0 then invokeBucket(afterWildcard, this, action, consumer, name, kind) end")
+        };
         var stages = new (string Old, string New)[]
         {
             ("local __gcetNameSubscribers = { before = 0, after = 0 }",
@@ -766,6 +789,14 @@ internal static class FixedZeroEngineRuntime
         // raw-name proof remains authoritative for stock, partial and custom
         // inputs; it is not replaced by a historical runtime file.
         var original = source;
+        foreach (var (old, next) in bucketStages)
+        {
+            var to = Native(next);
+            var count = Count(original, to);
+            if (count > 1) return false;
+            if (count == 1) original = original.Replace(to, Native(old), StringComparison.Ordinal);
+        }
+        if (original.Contains("__gcetBucketActive", StringComparison.Ordinal)) return false;
         foreach (var (old, next) in stages)
         {
             var to = Native(next);
@@ -797,11 +828,38 @@ internal static class FixedZeroEngineRuntime
             !raw.Contains(Native("    invokeBucket(exactBucket, this, action, consumer, name, kind)\n    invokeBucket(wildcard, this, action, consumer, name, kind)"), StringComparison.Ordinal) ||
             !raw.Contains(Native("    invokeBucket(exactBucket, this, action, consumer, name, kind)\n    invokeBucket(afterWildcard, this, action, consumer, name, kind)"), StringComparison.Ordinal))
             return false;
+        // Additional active-bucket specialization is independently optional.
+        // Counts mirror only the existing private, deduplicated membership
+        // lists. Unknown registry writers/escapes must keep the original path.
+        bool bucketProof =
+            Count(raw, Native("local function compact(bucket)\n    local write = 0\n    for read = 1, #bucket do\n        local entry = bucket[read]\n        if entry and not entry.cancelled then\n            write = write + 1\n            bucket[write] = entry\n        end\n    end\n    for i = write + 1, #bucket do bucket[i] = nil end\nend")) == 1 &&
+            Count(raw, Native("            bucket[#bucket + 1] = entry\n            buckets[#buckets + 1] = bucket")) == 1 &&
+            Count(raw, Native("        if not seen[name] then\n            seen[name] = true")) == 1 &&
+            Count(raw, "for _, bucket in ipairs(buckets) do markDirty(bucket) end") == 1 &&
+            new (string Name, int Uses)[] {
+                ("bucket", 35), ("buckets", 4), ("exact", 4), ("wildcard", 6),
+                ("afterExact", 4), ("afterWildcard", 6), ("exactRoute", 3),
+                ("wildcardRoute", 2), ("exactBucket", 8), ("seen", 3)
+            }.All(p => Regex.Matches(mask, @"\b" + p.Name + @"\b").Count == p.Uses) &&
+            bucketStages.All(p => Count(raw, Native(p.Old)) == 1 ||
+                p.Old.Contains("invokeBucket(exactBucket", StringComparison.Ordinal));
+        // A recognized partial specialization must never be stripped on a
+        // foreign registry. Preserve the original and refuse that operation.
+        if (!bucketProof && source.Contains("__gcetBucketActive", StringComparison.Ordinal))
+            return false;
         var candidate = raw;
         foreach (var (old, next) in stages)
         {
             if (Count(candidate, Native(old)) != 1) return false;
             candidate = candidate.Replace(Native(old), Native(next), StringComparison.Ordinal);
+        }
+        if (bucketProof)
+        {
+            foreach (var (old, next) in bucketStages)
+            {
+                if (Count(candidate, Native(old)) != 1) return false;
+                candidate = candidate.Replace(Native(old), Native(next), StringComparison.Ordinal);
+            }
         }
         updated = candidate;
         return true;
