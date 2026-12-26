@@ -66,6 +66,17 @@ public static partial class ResultReportService
                 throw new InvalidDataException("Invalid optional GCO PresentMon metric: " + key);
             return value;
         }
+        static List<string> InvalidTimingReasons(
+            long cpu, long present, double interval, long previousCpu, long previousPresent)
+        {
+            var reasons = new List<string>(3);
+            if (interval == 0) reasons.Add("ZERO_INTERVAL");
+            if (present < cpu) reasons.Add("PRESENT_BEFORE_CPU_START");
+            if (previousCpu != 0 && cpu < previousCpu ||
+                previousPresent != 0 && present <= previousPresent)
+                reasons.Add("NON_MONOTONIC_QPC");
+            return reasons;
+        }
 
         if (Text(root, "schemaVersion") != GcoPresentMonSchema ||
             Text(root, "producer") != "GCO_PRESENTMON_2_6" ||
@@ -90,30 +101,60 @@ public static partial class ResultReportService
 
         var expectedCount = Whole(root, "sourceFrameCount");
         var rows = root.GetProperty("frames");
+        var rejected = root.TryGetProperty("rejectedFrames", out var rejectedNode)
+            ? rejectedNode : default;
+        var rejectedRows = rejected.ValueKind == JsonValueKind.Array
+            ? rejected.EnumerateArray().ToArray() : Array.Empty<JsonElement>();
         if (rows.ValueKind != JsonValueKind.Array || expectedCount < 2 ||
-            expectedCount > 2_000_000 || rows.GetArrayLength() != expectedCount)
+            expectedCount > 2_000_000 || rows.GetArrayLength() < 2 ||
+            rows.GetArrayLength() + rejectedRows.Length != expectedCount ||
+            rejectedRows.Length > 2)
             throw new InvalidDataException("GCO frame series is empty, inconsistent or excessive.");
-        var frames = new List<CapFrameMetric>((int)expectedCount);
+        var allRows = rows.EnumerateArray().Concat(rejectedRows)
+            .OrderBy(row => Whole(row, "sourceRow")).ToArray();
+        var rejectedRowSet = rejectedRows.Select(row => Whole(row, "sourceRow")).ToHashSet();
+        var frames = new List<CapFrameMetric>(rows.GetArrayLength());
         long previousRow = 0, previousCpuTick = 0, previousPresentTick = 0;
         double previousPresentMs = double.NegativeInfinity;
         var hasCpu = false;
         var hasGpu = false;
-        foreach (var row in rows.EnumerateArray())
+        foreach (var row in allRows)
         {
             var sourceRow = Whole(row, "sourceRow");
+            var sourceLine = row.TryGetProperty("sourceLine", out var sourceLineNode)
+                ? Whole(row, "sourceLine") : sourceRow + 1;
             var cpuTick = Whole(row, "cpuStartQpc");
             var presentTick = Whole(row, "presentQpc");
+            if (sourceRow <= previousRow || sourceLine != sourceRow + 1 ||
+                cpuTick <= 0 || presentTick <= 0)
+                throw new InvalidDataException("GCO frame source-row/QPC proof is invalid.");
+            previousRow = sourceRow;
+            if (rejectedRowSet.Contains(sourceRow))
+            {
+                var intervalMs = Numeric(row, "intervalMs", positive: false);
+                if (intervalMs < 0)
+                    throw new InvalidDataException("Rejected GCO frame interval is negative.");
+                var reasons = row.GetProperty("reasons").EnumerateArray()
+                    .Select(reason => reason.GetString() ?? "").ToArray();
+                var expectedReasons = InvalidTimingReasons(
+                    cpuTick, presentTick, intervalMs, previousCpuTick, previousPresentTick);
+                if (expectedReasons.Count == 0 ||
+                    !expectedReasons.SequenceEqual(reasons, StringComparer.Ordinal))
+                    throw new InvalidDataException("Rejected GCO frame timing reason is inconsistent.");
+                continue; // Do not advance timing anchors across an excluded row.
+            }
+
             var startMs = Numeric(row, "relativeStartMs", positive: false);
-            var intervalMs = Numeric(row, "intervalMs", positive: true);
+            var interval = Numeric(row, "intervalMs", positive: true);
             var cpu = OptionalNumeric(row, "cpuBusyMs");
             var gpu = OptionalNumeric(row, "gpuBusyMs");
             _ = OptionalNumeric(row, "gpuTimeMs"); // diagnostic, NOT interchangeable with busy time
-            var endMs = startMs + intervalMs;
-            if (sourceRow <= previousRow || cpuTick <= 0 || presentTick <= 0 ||
-                cpuTick < previousCpuTick || presentTick < previousPresentTick ||
+            var endMs = startMs + interval;
+            var expectedReasonsForFrame = InvalidTimingReasons(
+                cpuTick, presentTick, interval, previousCpuTick, previousPresentTick);
+            if (expectedReasonsForFrame.Count != 0 ||
                 endMs < previousPresentMs || !double.IsFinite(endMs))
                 throw new InvalidDataException("GCO frame series lacks monotonic source/QPC chronology.");
-            previousRow = sourceRow;
             previousCpuTick = cpuTick;
             previousPresentTick = presentTick;
             previousPresentMs = endMs;
@@ -123,13 +164,15 @@ public static partial class ResultReportService
             {
                 Index = frames.Count,
                 RelativeStartMs = startMs,
-                FrameMs = intervalMs,
+                FrameMs = interval,
                 CpuActiveMs = cpu ?? 0,
                 GpuActiveMs = gpu ?? 0,
                 PcLatencyMs = 0, // NOT_CAPTURED; never report as a measured zero.
                 FrameType = "" // NOT_CAPTURED; PresentMon did not prove dropped/FG flags.
             });
         }
+        if (previousRow != expectedCount || frames.Count != rows.GetArrayLength())
+            throw new InvalidDataException("GCO frame series does not account for every source row.");
 
         return new ParsedCapFrameX
         {
