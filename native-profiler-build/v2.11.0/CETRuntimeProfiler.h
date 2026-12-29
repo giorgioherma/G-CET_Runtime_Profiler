@@ -10,6 +10,8 @@
 #include <iomanip>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -466,17 +468,40 @@ public:
 
     using Clock = std::chrono::steady_clock;
 
+    // Preserve the existing vectors and reservations, but never drop a row
+    // because a reservation filled. Report only a genuine storage failure.
+    template <class T>
+    static bool RetainEvent(std::vector<T>& rows, T event, uint64_t& dropped)
+    {
+        try
+        {
+            rows.push_back(std::move(event));
+            return true;
+        }
+        catch (const std::bad_alloc&)
+        {
+            ++dropped;
+            return false;
+        }
+        catch (const std::length_error&)
+        {
+            ++dropped;
+            return false;
+        }
+    }
+
     static constexpr uint64_t DefaultSpikeThresholdNs = 5'000'000;
     static constexpr uint64_t DefaultTimelineBucketNs = 50'000'000;
     static constexpr uint64_t DefaultSchedulerJobSpikeThresholdNs = 2'000'000;
     static constexpr uint64_t DefaultSchedulerFrameBurstThresholdNs = 5'000'000;
-    static constexpr size_t MaxSpikeEvents = 20'000;
-    static constexpr size_t MaxTimelineEvents = 1'000'000;
-    static constexpr size_t MaxMarkerEvents = 1'000;
-    static constexpr size_t MaxGcExplicitEvents = 4'096;
-    static constexpr size_t MaxGcCollectorFrames = 40'000;
-    static constexpr size_t MaxSchedulerSpikeEvents = 20'000;
-    static constexpr size_t MaxSchedulerFrameBurstEvents = 20'000;
+    // Initial allocations only; recorder admission must not depend on these sizes.
+    static constexpr size_t InitialSpikeEventsCapacity = 20'000;
+    static constexpr size_t InitialTimelineEventsCapacity = 1'000'000;
+    static constexpr size_t InitialMarkerEventsCapacity = 1'000;
+    static constexpr size_t InitialGcExplicitEventsCapacity = 4'096;
+    static constexpr size_t InitialGcCollectorFramesCapacity = 40'000;
+    static constexpr size_t InitialSchedulerSpikeEventsCapacity = 20'000;
+    static constexpr size_t InitialSchedulerFrameBurstEventsCapacity = 20'000;
 
     // Adaptive deep profiling intentionally stays small. Broad profiling
     // chooses the targets; deep tracing samples only enough future invocations
@@ -495,9 +520,9 @@ public:
     static constexpr uint64_t DefaultDeepTargetSamples = 24;
     static constexpr uint64_t ReusedDeepTargetSamples = 6;
     static constexpr uint32_t DeepDriftWindowsRequired = 3;
-    static constexpr size_t MaxDeepSampleEvents = 20'000;
-    static constexpr size_t MaxDeepLineEvents = 500'000;
-    static constexpr size_t MaxDeepCallsiteEvents = 250'000;
+    static constexpr size_t InitialDeepSampleEventsCapacity = 20'000;
+    static constexpr size_t InitialDeepLineEventsCapacity = 500'000;
+    static constexpr size_t InitialDeepCallsiteEventsCapacity = 250'000;
     static constexpr size_t MaxDeepUniqueLinesPerSample = 2'048;
     static constexpr uint64_t MaxDeepPathTransitions = 4'096;
 
@@ -1187,68 +1212,49 @@ public:
                 }
             }
 
-            const bool canStoreSample = m_deepSamples.size() < MaxDeepSampleEvents;
-            if (!canStoreSample)
+            for (const auto& [_, callsite] : state.Callsites)
             {
-                ++m_droppedDeepSamples;
+                RetainEvent(m_deepCallsites, callsite, m_droppedDeepCallsites);
             }
-            else
+
+            for (const auto& [_, line] : state.Lines)
             {
-                for (const auto& [_, callsite] : state.Callsites)
-                {
-                    if (m_deepCallsites.size() >= MaxDeepCallsiteEvents)
-                    {
-                        ++m_droppedDeepCallsites;
-                        continue;
-                    }
-                    m_deepCallsites.push_back(callsite);
-                }
-
-                for (const auto& [_, line] : state.Lines)
-                {
-                    if (m_deepLines.size() >= MaxDeepLineEvents)
-                    {
-                        ++m_droppedDeepLines;
-                        lineRowsTruncated = true;
-                        continue;
-                    }
-
-                    m_deepLines.push_back({
-                        state.SampleSequence,
-                        counter ? counter->RegistrationId : 0,
-                        state.ProfileEpoch,
-                        line.SourceFile,
-                        line.Line,
-                        line.Hits
-                    });
-                }
-
-                m_deepSamples.push_back({
+                if (!RetainEvent(m_deepLines, {
                     state.SampleSequence,
                     counter ? counter->RegistrationId : 0,
                     state.ProfileEpoch,
-                    state.Frame,
-                    state.FrameInvocationOrdinal,
-                    state.SampleStartCaptureNs,
-                    captureEndNs,
-                    state.Mode == DeepSampleMode::Hotset
-                        ? "HOTSET"
-                        : "SPIKE_CAPTURE",
-                    approxOwnWallNs,
-                    state.HookEvents,
-                    state.LineEvents,
-                    state.UnresolvedLineEvents,
-                    static_cast<uint64_t>(state.Lines.size()),
-                    state.PathTransitions,
-                    state.PathFingerprint,
-                    state.NestedRegistrationCount,
-                    state.NestedRegistrationNs,
-                    luaHeapSampleValid ? state.LuaHeapBeforeBytes : 0,
-                    luaHeapSampleValid ? luaHeapAfterBytes : 0,
-                    luaHeapSampleValid ? luaHeapDeltaBytes : 0,
-                    lineRowsTruncated
-                });
+                    line.SourceFile,
+                    line.Line,
+                    line.Hits
+                }, m_droppedDeepLines))
+                    lineRowsTruncated = true;
             }
+
+            RetainEvent(m_deepSamples, {
+                state.SampleSequence,
+                counter ? counter->RegistrationId : 0,
+                state.ProfileEpoch,
+                state.Frame,
+                state.FrameInvocationOrdinal,
+                state.SampleStartCaptureNs,
+                captureEndNs,
+                state.Mode == DeepSampleMode::Hotset
+                    ? "HOTSET"
+                    : "SPIKE_CAPTURE",
+                approxOwnWallNs,
+                state.HookEvents,
+                state.LineEvents,
+                state.UnresolvedLineEvents,
+                static_cast<uint64_t>(state.Lines.size()),
+                state.PathTransitions,
+                state.PathFingerprint,
+                state.NestedRegistrationCount,
+                state.NestedRegistrationNs,
+                luaHeapSampleValid ? state.LuaHeapBeforeBytes : 0,
+                luaHeapSampleValid ? luaHeapAfterBytes : 0,
+                luaHeapSampleValid ? luaHeapDeltaBytes : 0,
+                lineRowsTruncated
+            }, m_droppedDeepSamples);
         }
 
         if (counter && state.Mode == DeepSampleMode::Hotset)
@@ -1386,12 +1392,20 @@ public:
         auto it = m_scalarObservations.find(aLabel);
         if (it == m_scalarObservations.end())
         {
-            if (m_scalarObservations.size() >= 128)
+            try
+            {
+                it = m_scalarObservations.emplace(aLabel, ScalarObservation{}).first;
+            }
+            catch (const std::bad_alloc&)
             {
                 ++m_droppedScalarObservations;
                 return false;
             }
-            it = m_scalarObservations.emplace(aLabel, ScalarObservation{}).first;
+            catch (const std::length_error&)
+            {
+                ++m_droppedScalarObservations;
+                return false;
+            }
         }
         auto& row = it->second;
         if (row.Observations > 0)
@@ -1528,15 +1542,10 @@ public:
         const auto steps = current.stepCalls - previous.stepCalls;
         const auto fulls = current.fullCalls - previous.fullCalls;
         if (!steps && !fulls) return;
-        if (m_gcCollectorFrames.size() >= MaxGcCollectorFrames)
-        {
-            ++m_droppedGcCollectorFrames;
-            return;
-        }
 
         const double msPerTick = 1'000.0 /
             static_cast<double>(current.frequency);
-        m_gcCollectorFrames.push_back({
+        RetainEvent(m_gcCollectorFrames, {
             frame,
             startNs,
             atNs,
@@ -1548,7 +1557,7 @@ public:
             (current.fullTicks - previous.fullTicks) * msPerTick,
             current.maxStepTicks * msPerTick,
             current.maxFullTicks * msPerTick
-        });
+        }, m_droppedGcCollectorFrames);
     }
 
     uint64_t BeginGameFrame()
@@ -1678,14 +1687,9 @@ public:
         std::lock_guard lock(m_mutex);
         if (m_state.load(std::memory_order_relaxed) != CaptureState::Running)
             return;
-        if (m_gcExplicitEvents.size() >= MaxGcExplicitEvents)
-        {
-            ++m_droppedGcExplicitEvents;
-            return;
-        }
         const auto duration = std::chrono::duration_cast<std::chrono::nanoseconds>(
             end - start).count();
-        m_gcExplicitEvents.push_back({
+        RetainEvent(m_gcExplicitEvents, {
             ++m_nextGcExplicitSequence,
             m_currentGameFrame.load(std::memory_order_relaxed),
             CapturedNanosecondsLocked(start),
@@ -1695,17 +1699,12 @@ public:
             action ? action : "unknown",
             sourceFile ? sourceFile : "",
             sourceLine
-        });
+        }, m_droppedGcExplicitEvents);
     }
 
     std::string Mark(const std::string& aLabel)
     {
         std::lock_guard lock(m_mutex);
-        if (m_markers.size() >= MaxMarkerEvents)
-        {
-            ++m_droppedMarkerEvents;
-            return "marker buffer full";
-        }
 
         const auto now = Clock::now();
         AddMarkerLocked(aLabel.empty() ? "MARK" : aLabel, now);
@@ -1797,22 +1796,15 @@ public:
                 captureEndNs > wallNs ? captureEndNs - wallNs : 0;
 
             std::lock_guard lock(m_mutex);
-            if (m_schedulerFrameBursts.size() < MaxSchedulerFrameBurstEvents)
-            {
-                SchedulerFrameBurstEvent event;
-                event.Sequence = ++m_nextSchedulerBurstSequence;
-                event.Frame = aFrame;
-                event.CaptureStartNs = captureStartNs;
-                event.CaptureEndNs = captureEndNs;
-                event.SchedulerWallNs = wallNs;
-                event.TotalJobNs = state.TotalJobNs;
-                event.Jobs = state.Jobs;
-                m_schedulerFrameBursts.push_back(std::move(event));
-            }
-            else
-            {
-                ++m_droppedSchedulerFrameBursts;
-            }
+            SchedulerFrameBurstEvent event;
+            event.Sequence = ++m_nextSchedulerBurstSequence;
+            event.Frame = aFrame;
+            event.CaptureStartNs = captureStartNs;
+            event.CaptureEndNs = captureEndNs;
+            event.SchedulerWallNs = wallNs;
+            event.TotalJobNs = state.TotalJobNs;
+            event.Jobs = state.Jobs;
+            RetainEvent(m_schedulerFrameBursts, std::move(event), m_droppedSchedulerFrameBursts);
         }
 
         // Scheduler.Update frame envelope; residual is unassigned scanning,
@@ -1938,21 +1930,14 @@ public:
                 captureEndNs > elapsed ? captureEndNs - elapsed : 0;
 
             std::lock_guard lock(m_mutex);
-            if (m_schedulerSpikeEvents.size() < MaxSchedulerSpikeEvents)
-            {
-                m_schedulerSpikeEvents.push_back({
-                    counter,
-                    ++m_nextSchedulerSpikeSequence,
-                    aFrame,
-                    captureStartNs,
-                    captureEndNs,
-                    elapsed
-                });
-            }
-            else
-            {
-                ++m_droppedSchedulerSpikeEvents;
-            }
+            RetainEvent(m_schedulerSpikeEvents, {
+                counter,
+                ++m_nextSchedulerSpikeSequence,
+                aFrame,
+                captureStartNs,
+                captureEndNs,
+                elapsed
+            }, m_droppedSchedulerSpikeEvents);
         }
     }
 
@@ -2051,10 +2036,7 @@ public:
                     if (event.Calls)
                     {
                         std::lock_guard lock(m_mutex);
-                        if (m_timelineEvents.size() < MaxTimelineEvents)
-                            m_timelineEvents.push_back(event);
-                        else
-                            ++m_droppedTimelineEvents;
+                        RetainEvent(m_timelineEvents, event, m_droppedTimelineEvents);
                     }
                 }
 
@@ -2085,17 +2067,12 @@ public:
 
         std::lock_guard lock(m_mutex);
 
-        if (m_spikeEvents.size() >= MaxSpikeEvents)
-        {
-            ++m_droppedSpikeEvents;
-            return;
-        }
 
         const uint64_t captureEndNs = CapturedNanosecondsLocked(aEnd);
         const uint64_t captureStartNs =
             captureEndNs > aInclusiveNs ? captureEndNs - aInclusiveNs : 0;
 
-        m_spikeEvents.push_back({
+        RetainEvent(m_spikeEvents, {
             aCounter,
             ++m_nextSpikeSequence,
             m_currentGameFrame.load(std::memory_order_relaxed),
@@ -2106,7 +2083,7 @@ public:
             aChildNs,
             static_cast<uint64_t>(
                 std::hash<std::thread::id>{}(std::this_thread::get_id()))
-        });
+        }, m_droppedSpikeEvents);
     }
 
     void Dump()
@@ -3505,10 +3482,12 @@ public:
                       << phases.ticks[i] * ticksToMs
                       << ",internal-state-operation-wall-time-nested-in-collector\n";
             }
-            std::vector<GCETGCSlowEvent> events(2048);
             int dropped = 0;
-            const int found = gcet_gc_slow_read(events.data(),
-                static_cast<int>(events.size()), &dropped);
+            const int slowCount = gcet_gc_slow_read(nullptr, 0, &dropped);
+            std::vector<GCETGCSlowEvent> events(static_cast<size_t>(slowCount));
+            const int found = slowCount > 0
+                ? gcet_gc_slow_read(events.data(), slowCount, &dropped)
+                : 0;
             std::ofstream slow(outputRoot / "CET_Runtime_Profile_GC_SlowSteps.csv", std::ios::trunc);
             if (slow) {
                 slow << "CaptureStartMs,CaptureEndMs,DurationMs,ThreadId,RegistrationId,"
@@ -5295,18 +5274,18 @@ private:
     CETRuntimeProfiler()
         : m_segmentStarted(Clock::now())
     {
-        // Fixed-capacity reserve keeps spike capture allocation-free once a
-        // capture is running. The hard cap also prevents accidental growth.
-        m_spikeEvents.reserve(MaxSpikeEvents);
-        m_timelineEvents.reserve(MaxTimelineEvents);
-        m_markers.reserve(MaxMarkerEvents);
-        m_gcExplicitEvents.reserve(MaxGcExplicitEvents);
-        m_gcCollectorFrames.reserve(MaxGcCollectorFrames);
-        m_schedulerSpikeEvents.reserve(MaxSchedulerSpikeEvents);
-        m_schedulerFrameBursts.reserve(MaxSchedulerFrameBurstEvents);
-        m_deepSamples.reserve(MaxDeepSampleEvents);
-        m_deepCallsites.reserve(MaxDeepCallsiteEvents);
-        m_deepLines.reserve(MaxDeepLineEvents);
+        // Preallocate the usual capture sizes. These are reserve hints, not
+        // retention limits: admitted evidence must continue past them.
+        m_spikeEvents.reserve(InitialSpikeEventsCapacity);
+        m_timelineEvents.reserve(InitialTimelineEventsCapacity);
+        m_markers.reserve(InitialMarkerEventsCapacity);
+        m_gcExplicitEvents.reserve(InitialGcExplicitEventsCapacity);
+        m_gcCollectorFrames.reserve(InitialGcCollectorFramesCapacity);
+        m_schedulerSpikeEvents.reserve(InitialSchedulerSpikeEventsCapacity);
+        m_schedulerFrameBursts.reserve(InitialSchedulerFrameBurstEventsCapacity);
+        m_deepSamples.reserve(InitialDeepSampleEventsCapacity);
+        m_deepCallsites.reserve(InitialDeepCallsiteEventsCapacity);
+        m_deepLines.reserve(InitialDeepLineEventsCapacity);
     }
 
     void ResetCountersLocked()
@@ -5454,20 +5433,15 @@ private:
 
     void AddMarkerLocked(const std::string& aLabel, Clock::time_point aNow)
     {
-        if (m_markers.size() >= MaxMarkerEvents)
-        {
-            ++m_droppedMarkerEvents;
-            return;
-        }
 
         const auto unixMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             std::chrono::system_clock::now().time_since_epoch()).count();
-        m_markers.push_back({
+        RetainEvent(m_markers, {
             ++m_nextMarkerSequence,
             CapturedNanosecondsLocked(aNow),
             unixMs,
             aLabel
-        });
+        }, m_droppedMarkerEvents);
     }
 
     static void CommitFrameMultiplicity(Counter* aCounter, uint64_t aCalls)

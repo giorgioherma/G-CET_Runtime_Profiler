@@ -122,3 +122,38 @@ assert "Compiled G-CET native VERSIONINFO mismatch" in build_script
 assert "Compiled native VERSIONINFO mismatch" in normal
 assert "NATIVE_VERSION.txt" in normal
 print("native resource version 2.16.1 compiler and workflow source contracts passed")
+
+
+# Retention is independent from sampling/admission: preserve every admitted row
+# beyond the original reserve and keep the original sampling budgets.
+retention = {
+    "SpikeEvents": "m_spikeEvents",
+    "TimelineEvents": "m_timelineEvents",
+    "MarkerEvents": "m_markers",
+    "GcExplicitEvents": "m_gcExplicitEvents",
+    "GcCollectorFrames": "m_gcCollectorFrames",
+    "SchedulerSpikeEvents": "m_schedulerSpikeEvents",
+    "SchedulerFrameBurstEvents": "m_schedulerFrameBursts",
+    "DeepSampleEvents": "m_deepSamples",
+    "DeepLineEvents": "m_deepLines",
+    "DeepCallsiteEvents": "m_deepCallsites",
+}
+for suffix, rows in retention.items():
+    assert f"Max{suffix}" not in native, f"Hard retention cap reintroduced: {suffix}"
+    assert f"{rows}.reserve(Initial{suffix}Capacity)" in native
+    assert f"RetainEvent({rows}," in native
+    assert f"{rows}.size() <" not in native and f"{rows}.size() >=" not in native
+assert "rows.push_back(std::move(event))" in native
+assert "catch (const std::bad_alloc&)" in native
+assert "catch (const std::length_error&)" in native
+assert "m_scalarObservations.size() >= 128" not in native
+assert "MaxDeepUniqueLinesPerSample = 2'048" in native
+assert "MaxDeepPathTransitions = 4'096" in native
+gc_probe = (root / "native-profiler-build/v2.11.0/Patch-LuaJIT-GC-Source.ps1").read_text(encoding="utf-8")
+assert "GCET_SLOW_CAPACITY" not in gc_probe
+assert "gcet_slow_first" in gc_probe and "HeapAlloc(" in gc_probe
+assert "gcet_gc_slow_append(&e)" in gc_probe and "gcet_gc_slow_reset();" in gc_probe
+assert "gcet_gc_slow_read(nullptr, 0, &dropped)" in native
+assert "events(2048)" not in native
+assert "gcet_gc_slow_read(events.data(), slowCount, &dropped)" in native
+print("native capture retention source contract passed")

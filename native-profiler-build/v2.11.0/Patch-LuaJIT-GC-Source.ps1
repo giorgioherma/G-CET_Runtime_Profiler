@@ -16,10 +16,12 @@ $probe = @'
 /* GCET_COLLECTOR_PROBE_V1: private LuaJIT static-library readout.
  * Collect and aggregate native collector execution durations, without forcing,
  * changing or advancing garbage collection or invoking the host profiler.
- * Disabled outside explicit capture. No heap allocations or logger calls. */
+ * Disabled outside explicit capture. No Lua allocations or logger calls.
+ * Slow-step retention grows in process-heap chunks only when needed. */
 /* GCET_COLLECTOR_PROBE_V2: phase + allocation evidence, capture-only. */
 #include <windows.h>
 #include <string.h>
+#include <limits.h>
 
 typedef struct GCETGCStats {
   unsigned long long stepCalls, stepTicks, maxStepTicks, completedCycles;
@@ -42,9 +44,61 @@ typedef struct GCETGCSlowEvent {
 typedef struct GCETGCPhaseStats {
   unsigned long long calls[6], ticks[6];
 } GCETGCPhaseStats;
-#define GCET_SLOW_CAPACITY 2048
-static GCETGCSlowEvent gcet_slow_events[GCET_SLOW_CAPACITY];
-static volatile LONG gcet_slow_seen = 0;
+/* The former capacity is now the preallocated first chunk, not a row limit.
+ * Only qualifying slow events take the lock; no allocation on ordinary GC steps.
+ * Additional storage uses the process heap, never the profiled Lua allocator. */
+#define GCET_SLOW_CHUNK_ROWS 2048
+typedef struct GCETGCSlowChunk {
+  struct GCETGCSlowChunk *next;
+  int used;
+  GCETGCSlowEvent rows[GCET_SLOW_CHUNK_ROWS];
+} GCETGCSlowChunk;
+static SRWLOCK gcet_slow_lock = SRWLOCK_INIT;
+static GCETGCSlowChunk gcet_slow_first;
+static GCETGCSlowChunk *gcet_slow_tail = &gcet_slow_first;
+static int gcet_slow_count = 0, gcet_slow_dropped = 0;
+
+static void gcet_gc_slow_append(const GCETGCSlowEvent *event)
+{
+  AcquireSRWLockExclusive(&gcet_slow_lock);
+  /* Capture admission remains at gc_onestep entry. */
+  {
+    GCETGCSlowChunk *tail = gcet_slow_tail;
+    if (tail->used == GCET_SLOW_CHUNK_ROWS) {
+      GCETGCSlowChunk *next = (GCETGCSlowChunk*)HeapAlloc(
+        GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(GCETGCSlowChunk));
+      if (next) {
+        tail->next = next;
+        gcet_slow_tail = tail = next;
+      }
+    }
+    /* Preserve true allocation failure/representability diagnostics only. */
+    if (tail->used < GCET_SLOW_CHUNK_ROWS && gcet_slow_count < INT_MAX) {
+      tail->rows[tail->used++] = *event;
+      ++gcet_slow_count;
+    } else if (gcet_slow_dropped < INT_MAX) {
+      ++gcet_slow_dropped;
+    }
+  }
+  ReleaseSRWLockExclusive(&gcet_slow_lock);
+}
+
+static void gcet_gc_slow_reset(void)
+{
+  GCETGCSlowChunk *chunk;
+  AcquireSRWLockExclusive(&gcet_slow_lock);
+  chunk = gcet_slow_first.next;
+  while (chunk) {
+    GCETGCSlowChunk *next = chunk->next;
+    HeapFree(GetProcessHeap(), 0, chunk);
+    chunk = next;
+  }
+  gcet_slow_first.next = NULL;
+  gcet_slow_first.used = 0;
+  gcet_slow_tail = &gcet_slow_first;
+  gcet_slow_count = gcet_slow_dropped = 0;
+  ReleaseSRWLockExclusive(&gcet_slow_lock);
+}
 static volatile LONG64 gcet_phase_calls[6], gcet_phase_ticks[6];
 static volatile LONG64 gcet_segment_ticks = 0, gcet_segment_offset_ns = 0, gcet_frequency = 0;
 static __declspec(thread) unsigned long long gcet_current_registration = 0;
@@ -387,13 +441,23 @@ static unsigned long long gcet_gc_capture_ns(LONG64 ticks)
 }
 int gcet_gc_slow_read(GCETGCSlowEvent *out, int capacity, int *dropped)
 {
-  int i, seen = (int)InterlockedCompareExchange(&gcet_slow_seen, 0, 0);
-  int available = seen > GCET_SLOW_CAPACITY ? GCET_SLOW_CAPACITY : seen;
-  if (dropped) *dropped = seen > GCET_SLOW_CAPACITY ? seen - GCET_SLOW_CAPACITY : 0;
-  if (!out || capacity <= 0) return 0;
-  if (capacity < available) available = capacity;
-  for (i = 0; i < available; i++) out[i] = gcet_slow_events[i];
-  return available;
+  int copied = 0;
+  GCETGCSlowChunk *chunk;
+  AcquireSRWLockShared(&gcet_slow_lock);
+  if (dropped) *dropped = gcet_slow_dropped;
+  if (!out || capacity <= 0) {
+    /* Size query for the stopped capture: the caller allocates the exact export. */
+    copied = gcet_slow_count;
+  } else {
+    for (chunk = &gcet_slow_first; chunk && copied < capacity; chunk = chunk->next) {
+      int n = chunk->used;
+      if (n > capacity - copied) n = capacity - copied;
+      memcpy(out + copied, chunk->rows, (size_t)n * sizeof(GCETGCSlowEvent));
+      copied += n;
+    }
+  }
+  ReleaseSRWLockShared(&gcet_slow_lock);
+  return copied;
 }
 void gcet_gc_phase_read(GCETGCPhaseStats *out)
 {
@@ -435,7 +499,7 @@ void gcet_gc_stats_set(int enable, int reset)
     memset(ggc_samples, 0, sizeof(ggc_samples));
     InterlockedExchange64(&ggc_sequence, 0);
     InterlockedExchange64(&ggc_finalizer_calls, 0);
-    InterlockedExchange(&gcet_slow_seen, 0);
+    gcet_gc_slow_reset();
     for (i = 0; i < 6; i++) {
       InterlockedExchange64(&gcet_phase_calls[i], 0);
       InterlockedExchange64(&gcet_phase_ticks[i], 0);
@@ -522,22 +586,20 @@ static size_t gc_onestep(lua_State *L)
   }
   freq = InterlockedCompareExchange64(&gcet_frequency, 0, 0);
   if (freq > 0 && ticks >= freq / 500) {
-    LONG index = InterlockedIncrement(&gcet_slow_seen) - 1;
-    if (index >= 0 && index < GCET_SLOW_CAPACITY) {
-      GCETGCSlowEvent *e = &gcet_slow_events[index];
-      e->startNs = gcet_gc_capture_ns(start.QuadPart);
-      e->endNs = gcet_gc_capture_ns(end.QuadPart);
-      e->threadId = (unsigned long long)GetCurrentThreadId();
-      e->registrationId = gcet_current_registration;
-      e->heapBefore = before;
-      e->heapAfter = (unsigned long long)g->gc.total;
-      e->threshold = threshold;
-      e->debt = debt;
-      e->phaseBefore = phase;
-      e->phaseAfter = (unsigned int)g->gc.state;
-      e->pause = (unsigned int)g->gc.pause;
-      e->stepmul = (unsigned int)g->gc.stepmul;
-    }
+    GCETGCSlowEvent e;
+    e.startNs = gcet_gc_capture_ns(start.QuadPart);
+    e.endNs = gcet_gc_capture_ns(end.QuadPart);
+    e.threadId = (unsigned long long)GetCurrentThreadId();
+    e.registrationId = gcet_current_registration;
+    e.heapBefore = before;
+    e.heapAfter = (unsigned long long)g->gc.total;
+    e.threshold = threshold;
+    e.debt = debt;
+    e.phaseBefore = phase;
+    e.phaseAfter = (unsigned int)g->gc.state;
+    e.pause = (unsigned int)g->gc.pause;
+    e.stepmul = (unsigned int)g->gc.stepmul;
+    gcet_gc_slow_append(&e);
   }
   return cost;
 }
