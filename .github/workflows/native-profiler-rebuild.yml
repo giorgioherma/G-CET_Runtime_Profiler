@@ -30,7 +30,7 @@ jobs:
           }
           # Last deliberately pinned native DLL's source commit, as recorded in
           # .github/workflows/build.yml. Packaging never recompiles CET.
-          $pinnedNativeSource = 'ee6355c452e6cc479cb034ac22301cf06ed5f4b3'
+          $pinnedNativeSource = '8a766574ff69d7202ce2d1d5634038c417c819e4'
           $sourceInputs = @(
             'native-profiler-build/v2.11.0/Build-Profiler.ps1',
             'native-profiler-build/v2.11.0/CETRuntimeProfiler.h',

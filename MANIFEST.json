@@ -4,7 +4,7 @@
   "targetCET": {
     "version": "1.37.1",
     "officialSha256": "43a7b94698979703f9dfa2b0950607c9a88f53b84bbf09a8e593c7e218d41059",
-    "profilerSha256": "97abf835e1a6717b1b1c855632d6346937c822fd444be819a93a51394bfbe6fa",
+    "profilerSha256": "528cf2dac58023d4e79cfe3c9dcc02ccb75122997085cb9a82115b2b17dfc22a",
     "profilerPackageFile": "cyber_engine_tweaks.PROFILER.dll",
     "profilerInstallFile": "cyber_engine_tweaks.asi"
   },

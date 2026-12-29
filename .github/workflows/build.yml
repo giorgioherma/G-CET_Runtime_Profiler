@@ -205,10 +205,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           # Native CI builds. This workflow packages the Profiler + Resolver.
-          # Pin GREEN CP2.31 corrected nested-timing native build,
-          # source ee6355c452e6cc479cb034ac22301cf06ed5f4b3.
+          # Pin GREEN CP2.31 native retention maintenance build #115,
+          # source 8a766574ff69d7202ce2d1d5634038c417c819e4; artifact 18166261874.
           # This is a verified native build; gameplay/runtime acceptance is separate.
-          gh run download 47712460766 --repo ${{ github.repository }} --name gcet-native-experimental-scalar-observations --dir native-from-ci
+          gh run download 52570712167 --repo ${{ github.repository }} --name gcet-native-experimental-scalar-observations --dir native-from-ci
           if ($LASTEXITCODE -ne 0) { throw 'Failed downloading the native CI DLL.' }
           $dll = 'native-from-ci/cyber_engine_tweaks.PROFILER.dll'
           $sidecar = 'native-from-ci/SHA256.txt'
