@@ -130,6 +130,19 @@ jobs:
           PY
           lua5.4 tests/DedraThirdPersonCombatWakeLuaContract.lua /tmp/gcet-dedra-camera-wake.lua
 
+      - name: Validate source-generated BeAJoyToy idle demand
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          source = pathlib.Path('src/G.CETProfiler.Core/Services/ModPasses/BeAJoyToyIdle.cs').read_text()
+          for name, lane in [('JoyToyHudGuard', 'hud'), ('JoyToyInputGuard', 'input')]:
+              match = re.search(r'private const string ' + name + r' = """\n(.*?)\n    """;', source, re.S)
+              if not match:
+                  raise SystemExit('Missing authoritative guard: ' + name)
+              pathlib.Path('/tmp/gcet-joytoy-' + lane + '.lua').write_text('\n'.join(line[4:] for line in match.group(1).splitlines()))
+          PY
+          lua5.4 tests/BeAJoyToyDormancyLuaContract.lua /tmp/gcet-joytoy-hud.lua /tmp/gcet-joytoy-input.lua
+
   # Compile and test the managed MEGAMIND evidence contract independently
   # of the hash-locked native payload refresh (which can take several minutes).
   megamind-evidence-contract:

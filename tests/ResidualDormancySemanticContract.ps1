@@ -162,6 +162,148 @@ end
 return nc1
 '@
 
+# BeAJoyToy: minimal source-shaped owner, not a shipped mod or reference patch.
+Write-ModFile 'BeAJoyToy' 'init.lua' @'
+local Hud = require("UI/hud.lua")
+registerForEvent("onDraw", function() Hud.Draw() end)
+'@
+Write-ModFile 'BeAJoyToy' 'UI/hud.lua' @'
+local Hud = {info={marks=0}}
+local function cetOpen()
+    local ok, W = pcall(require, "UI/window.lua")
+    return ok and type(W) == "table" and W.open == true
+end
+local function drawWorldMarks(dl, cam)
+    if Data.s.markZones ~= false and mode and cetOpen() then end
+    local z, c = Shift.WaitingAtZone()
+end
+local function drawMarks(dl, cam)
+    for _, m in ipairs(Client.Marks()) do end
+    Hud.info.marks = n
+end
+local function drawDebts(dl, cam)
+    local marks = Debt.Marks()
+    for _, m in ipairs(Client.LootMarks()) do end
+end
+local function drawAim(dl)
+    local st = Approach.Ring()
+    local msg = Approach.Note()
+end
+local function drawScene(dl)
+    local st = Play.Status()
+    if not st or not st.playing then return end
+end
+local function drawFeed(dl)
+    for _, it in ipairs(Feed.items) do end
+end
+local function drawMenu(dl)
+    local v = Talk.View()
+    if not v then Hud.menuA = T.anim("menuA", 0.0, 10.0) return end
+end
+local function body()
+    local dl = ImGui.GetWindowDrawList()
+    local cam = Proj.Read()
+    if cam then
+        Proj.Ensure(cam)
+        safe(drawWorldMarks, dl, cam)
+        safe(drawMarks, dl, cam)
+        safe(drawDebts, dl, cam)
+    end
+    safe(drawAim, dl)
+    safe(drawScene, dl)
+    safe(drawFeed, dl)
+    safe(drawMenu, dl)
+end
+function Hud.Draw()
+    if Data.s.hudOn == false then return end
+    if Black.Covering() then return end
+    if not Ent.PlayerPos() then return end
+    safe(body)
+end
+return Hud
+'@
+Write-ModFile 'BeAJoyToy' 'Core/shift.lua' @'
+function Shift.Active() return Shift.on end
+function Shift.WaitingAtZone()
+    for _, c in ipairs(Client.list) do
+        if c.state == "atzone" and c.zone then return c.zone, c end
+    end
+end
+'@
+Write-ModFile 'BeAJoyToy' 'Core/client.lua' @'
+Client.list = {}
+Client.loot = {}
+function Client.Marks()
+    for _, c in ipairs(Client.list) do end
+    return {}
+end
+function Client.LootMarks()
+    for _, l in ipairs(Client.loot) do end
+    return {}
+end
+'@
+Write-ModFile 'BeAJoyToy' 'Core/debt.lua' @'
+function Debt.Marks()
+    local R = Debt.R
+    if not R or not R.h then return {} end
+end
+'@
+Write-ModFile 'BeAJoyToy' 'Core/play.lua' @'
+function Play.Active() return Play.run ~= nil end
+function Play.Status()
+    local r = Play.run
+    if not r or not r.bar then return nil end
+end
+'@
+Write-ModFile 'BeAJoyToy' 'Core/talk.lua' @'
+function Talk.View()
+    local cur = Talk.cur
+    if not cur then return nil end
+end
+'@
+Write-ModFile 'BeAJoyToy' 'Core/approach.lua' @'
+function Approach.Ring()
+    local a = Approach.aim
+    local f = Approach.flash
+    if age > 1.0 then Approach.flash = nil return nil end
+end
+function Approach.Note()
+    local n = Approach.note
+    if n and U.clock - n.t0 < 1.0 then return n.text end
+end
+'@
+Write-ModFile 'BeAJoyToy' 'Core/feed.lua' @'
+Feed.items = {}
+function Feed.Update() end
+'@
+Write-ModFile 'BeAJoyToy' 'UI/theme.lua' @'
+function T.anim(id, target, speed)
+    anims[id] = a
+    return a
+end
+'@
+Write-ModFile 'BeAJoyToy' 'Core/input.lua' @'
+local Input = {}
+Input.jtSeen = false
+function Input.Install()
+    local ok = pcall(function()
+        Observe("PlayerPuppet", "OnAction", function(_self, action, consumer)
+            if not (Input.menu or Input.pump) then
+                local ok2, name = pcall(function() return Game.NameToString(action:GetName(action)) end)
+                if ok2 and JT[name] then Input.jtSeen = true end
+                return
+            end
+            pcall(onAction, action, consumer)
+        end)
+    end)
+end
+return Input
+'@
+$joyDrawLine=Find-Line (Join-Path $mods 'BeAJoyToy\init.lua') 'registerForEvent\("onDraw"'
+$joyInputLine=Find-Line (Join-Path $mods 'BeAJoyToy\Core\input.lua') 'Observe\("PlayerPuppet"'
+$joyInput=CallbackRow 9105 'BeAJoyToy' 'PlayerPuppet::OnAction' 'Core/input.lua' $joyInputLine 3.2
+$joyInput.kind='Observe'
+
 $dedraLine=Find-Line (Join-Path $mods 'Dedrajudygoonadate\init.lua') 'registerForEvent\("onDraw"'
 $fpvLine=Find-Line (Join-Path $mods 'FPVDrone\fpv\bindings.lua') 'registerForEvent\("onUpdate"'
 $aerialLine=Find-Line (Join-Path $mods 'AerialRace\init.lua') 'registerForEvent\("onUpdate"'
@@ -171,7 +313,9 @@ $handoff=@{
   callbacks=@(
     (CallbackRow 9101 'Dedrajudygoonadate' 'onDraw' 'init.lua' $dedraLine 5.0),
     (CallbackRow 9102 'FPVDrone' 'onUpdate' 'fpv/bindings.lua' $fpvLine 4.0),
-    (CallbackRow 9103 'AerialRace' 'onUpdate' 'init.lua' $aerialLine 4.0)
+    (CallbackRow 9103 'AerialRace' 'onUpdate' 'init.lua' $aerialLine 4.0),
+    (CallbackRow 9104 'BeAJoyToy' 'onDraw' 'init.lua' $joyDrawLine 23.5),
+    $joyInput
   )
   optimizerEvidence=@()
 } | ConvertTo-Json -Depth 30
@@ -181,7 +325,7 @@ $resolved = (& $resolverExe --capture $capture --mods $mods --generate-pass --js
 if (!$resolved.ok -or $null -eq $resolved.pass) { throw 'Residual dormancy semantic pass generation failed.' }
 
 $resolver = Get-Content -LiteralPath (Join-Path $capture 'G-CET_Resolver.json') -Raw | ConvertFrom-Json
-$expected=@('aerial-race-active-idle-split')
+$expected=@('aerial-race-active-idle-split','beajoytoy-hud-idle','beajoytoy-input-diagnostic-idle')
 foreach($rule in $expected) {
   $hit=@($resolver.callbackFamilies | ForEach-Object {$_.topConsumers} | Where-Object {$_.semantic.RuleId -eq $rule})[0]
   if($null -eq $hit -or -not $hit.semantic.generationReady) { throw "Semantic rule not generation-ready: $rule" }
@@ -245,6 +389,17 @@ try {
     }
   }
 
+  $joyHud=Read-ZipText ($base+'BeAJoyToy/UI/hud.lua')
+  $joyInputSource=Read-ZipText ($base+'BeAJoyToy/Core/input.lua')
+  if($joyHud -notmatch 'G-CET semantic:beajoytoy-hud-idle' -or
+     $joyHud.IndexOf('and type(Feed.items)') -lt 0 -or
+     $joyHud.IndexOf('and type(Feed.items)') -gt $joyHud.IndexOf('if not Ent.PlayerPos()')) {
+    throw 'BeAJoyToy HUD lane guard missing or after native work.'
+  }
+  if($joyInputSource -notmatch 'G-CET semantic:beajoytoy-input-diagnostic-idle' -or
+     $joyInputSource -notmatch 'if Input.jtSeen == true then return end') {
+    throw 'BeAJoyToy input guard missing.'
+  }
   $aerial=Read-ZipText ($base+'AerialRace/init.lua')
   if($aerial -notmatch '__gcetAerialIdleElapsed' -or $aerial -notmatch '< 0\.20') { throw 'Aerial idle discovery split incomplete.' }
   $aerialCron=$aerial.IndexOf('Cron.Update(dt)')
