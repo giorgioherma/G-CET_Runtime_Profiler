@@ -717,6 +717,10 @@ jobs:
           }
           Write-Host "Verified both Profiler and Resolver $env:PRODUCT_VERSION (product and file versions)."
 
+      - name: Residual dormancy semantic contract
+        shell: pwsh
+        run: ./tests/ResidualDormancySemanticContract.ps1 -ResolverRoot ./publish-resolver
+
       - name: C# lifecycle integration smoke test
         shell: pwsh
         run: |
@@ -1678,10 +1682,6 @@ jobs:
       - name: GigCore SPECTER variant source-generation contract
         shell: pwsh
         run: ./tests/GigCoreSpecterSourceContract.ps1 -ResolverRoot ./publish-resolver
-
-      - name: Residual dormancy semantic contract
-        shell: pwsh
-        run: ./tests/ResidualDormancySemanticContract.ps1 -ResolverRoot ./publish-resolver
 
       - name: AppearanceMenuMod squeeze contract
         shell: pwsh

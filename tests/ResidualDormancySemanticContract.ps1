@@ -354,7 +354,8 @@ if($dedra.semantic.Matched) {
 $manifest = Get-Content -LiteralPath $resolved.pass.ManifestPath -Raw | ConvertFrom-Json
 foreach($rule in $expected) {
   if(@($manifest.transforms | Where-Object {$_.type -eq 'SEMANTIC_RULE' -and $_.RuleId -eq $rule}).Count -ne 1) {
-    throw "Generated pass missing semantic rule: $rule"
+      $related=@($manifest.skipped | Where-Object {$_.RuleId -eq $rule} | ConvertTo-Json -Depth 10 -Compress)
+    throw "Generated pass missing semantic rule: $rule; skips: $related"
   }
 }
 if(@($manifest.transforms | Where-Object {

@@ -79,7 +79,7 @@ internal static partial class SemanticInjectors
         var text = file.Text.Replace("\r\n", "\n", StringComparison.Ordinal);
         // Keep the entire draw dispatch shape as a proof: a new unaccounted
         // draw lane must not be hidden by this optimization.
-        if (text.Split(JoyToyHudBody, StringSplitOptions.None).Length != 2)
+        if (text.Split(JoyToyHudBody.Replace("\r\n", "\n", StringComparison.Ordinal), StringSplitOptions.None).Length != 2)
             throw new InvalidOperationException("BeAJoyToy HUD draw lanes changed; review demand proof.");
         const string anchor = "    if not Ent.PlayerPos() then return end";
         const string marker = "G-CET semantic:beajoytoy-hud-idle";
@@ -88,14 +88,15 @@ internal static partial class SemanticInjectors
         if (matches.Count != 1 || text.Split(anchor, StringSplitOptions.None).Length != 2)
             throw new InvalidOperationException("BeAJoyToy HUD entry changed.");
         var start = matches[0].Index + matches[0].Length;
-        var guarded = JoyToyHudGuard + "\n" + anchor;
+        var guard = JoyToyHudGuard.Replace("\r\n", "\n", StringComparison.Ordinal); // raw C# literal follows checkout line endings
+        var guarded = guard + "\n" + anchor;
         if (text.AsSpan(start).StartsWith(guarded, StringComparison.Ordinal) &&
             text.Split(marker, StringSplitOptions.None).Length == 2)
             return SemanticInjectionResult.Skip("BeAJoyToy HUD demand guard already complete.");
         if (text.Contains(marker, StringComparison.Ordinal) ||
             !text.AsSpan(start).StartsWith(anchor, StringComparison.Ordinal))
             throw new InvalidOperationException("BeAJoyToy HUD guard is partial or entry changed.");
-        var result = text.Insert(start, JoyToyHudGuard + "\n");
+        var result = text.Insert(start, guard + "\n");
         context.Write(file, file.Text.Contains("\r\n", StringComparison.Ordinal)
             ? result.Replace("\n", "\r\n", StringComparison.Ordinal) : result);
         return SemanticInjectionResult.Success("BeAJoyToy blank out-of-shift HUD now avoids player, camera and ImGui work; previews, notifications, debt, clients, aim, scene and menu wake immediately.");
@@ -118,7 +119,7 @@ internal static partial class SemanticInjectors
             throw new InvalidOperationException("BeAJoyToy idle action branch changed.");
         var start = entryIndex + entry.Length;
         var tail = @"\A(?:[ \t]*--[^\n]*\n)*                local ok2, name = pcall\(function\(\) return Game\.NameToString\(action:GetName\(action\)\) end\)\n                if ok2 and JT\[name\] then Input\.jtSeen = true end\n                return\n            end\n            pcall\(onAction, action, consumer\)";
-        var installed = JoyToyInputGuard + "\n";
+        var installed = JoyToyInputGuard.Replace("\r\n", "\n", StringComparison.Ordinal) + "\n";
         if (text.AsSpan(start).StartsWith(installed, StringComparison.Ordinal) &&
             text.Split(marker, StringSplitOptions.None).Length == 2 &&
             Regex.IsMatch(text[(start + installed.Length)..], tail))
