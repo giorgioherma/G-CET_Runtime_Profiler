@@ -29,9 +29,14 @@ internal static partial class SemanticInjectors
             context.FindFile("modules/projectsManager.lua",
                 "function manager.updateDormant(position)",
                 "manager.dormantPhase = (manager.dormantPhase % 4) + 1");
-            context.FindFile("modules/utils/worldInteraction.lua",
+            var currentWorld = context.FindFile("modules/utils/worldInteraction.lua",
                 "function world.update(player, posPlayer, playerForward, quests)",
                 "pinInteractions");
+            if (currentWorld.Text.Contains("local activeSceneID", StringComparison.Ordinal) &&
+                (!worker.Contains("quests:GetFactStr(\"nif_scene_active\") > 0", StringComparison.Ordinal) ||
+                 !worker.Contains("world.update(player, position, nil, quests)", StringComparison.Ordinal) ||
+                 !currentWorld.Text.Contains("active.interaction.owner.startFactID ~= activeSceneID", StringComparison.Ordinal)))
+                throw new InvalidOperationException("Native Interactions positive-ID scene worker incompatible with current world cleanup.");
             return SemanticInjectionResult.Skip(
                 "Native Interactions externally owned cadence and four-phase dependencies already installed.");
         }
@@ -74,6 +79,41 @@ internal static partial class SemanticInjectors
             "world.getGridInteractions",
             "world.pinnedInteractions",
             "function world.togglePin");
+
+        // The current author uses positive scene IDs, and world.update
+        // reconciles active interactions against the scene owner. Treat this
+        // as a different execution path, not as the old == 1 early return.
+        const string sceneIdPrefix = """
+function world.update()
+    local activeSceneID = Game.GetQuestsSystem():GetFactStr("nif_scene_active")
+
+    if activeSceneID > 0 then
+        local interactionsToHide = {}
+
+        for _, active in pairs(world.activeInteractions) do
+            if active.interaction.owner.startFactID ~= activeSceneID then
+                table.insert(interactionsToHide, active.interaction)
+            end
+        end
+
+        for _, interaction in ipairs(interactionsToHide) do
+            hideInteraction(interaction)
+        end
+
+        return
+    end -- Dont update if a scene is running
+""";
+        // Prove the whole positive-ID cleanup region with the shared
+        // generic-aware token replacement. Unrecognized scene paths retain
+        // the existing fail-closed legacy anchor (no speculative rewrite).
+        var sceneIdBody = sceneIdPrefix.Replace("\r\n", "\n", StringComparison.Ordinal);
+        bool hasSceneIds = false;
+        if (world.Text.Contains("local activeSceneID", StringComparison.Ordinal))
+        {
+            _ = ReplaceOnce(world.Text, sceneIdBody, sceneIdBody,
+                "nativeInteractions positive scene ID cleanup");
+            hasSceneIds = true;
+        }
 
         var managerText = ReplaceOnce(
             manager.Text,
@@ -120,10 +160,11 @@ internal static partial class SemanticInjectors
             "        if self.runtimeData.inGame and not self.runtimeData.inMenu then\n" +
             "            Cron.Update(dt)\n" +
             "            local sceneLaunchPending = #resourceHelper.sceneQueue > 0\n" +
-            "            resourceHelper.onUpdate()\n" +
+            (hasSceneIds ? "" : "            resourceHelper.onUpdate()\n") +
             "            __gcetNifCadence.update(dt, self, manager, world, sceneLaunchPending, " +
             (init.Text.Contains("local function __gcetGetQuestsSystem()", StringComparison.Ordinal)
                 ? "__gcetGetQuestsSystem" : "Game.GetQuestsSystem") + ")\n" +
+            (hasSceneIds ? "            resourceHelper.onUpdate()\n" : "") +
             "        end\n";
         initText = ReplaceOnce(initText, originalBody, optimizedBody,
             "nativeInteractions G-CET coordinator bridge");
@@ -224,7 +265,8 @@ internal static partial class SemanticInjectors
             "local function findPinInteraction(mappin, mappinID)\n" +
             "    if mappinID == nil then return nil end\n" +
             "    local interaction = world.pinInteractions[mappinID]\n" +
-            "    if interaction then return interaction end\n" +
+            "    if interaction and interaction.pinID and interaction.pinID.value == mappinID then return interaction end\n" +
+            "    world.pinInteractions[mappinID] = nil\n" +
             "    local pos = mappin:GetWorldPosition()\n" +
             "    for _, candidate in pairs(world.getGridInteractions(pos, true)) do\n" +
             "        if candidate.pinID and candidate.pinID.value == mappinID then\n" +
@@ -306,6 +348,7 @@ internal static partial class SemanticInjectors
             "        if interaction.pinID then\n" +
             "            unindexPin(interaction)\n" +
             "            Game.GetMappinSystem():UnregisterMappin(interaction.pinID)\n" +
+            "            unindexPin(interaction)\n" +
             "            local data = MappinData.new(",
             "nativeInteractions forceIcons unindex");
 
@@ -330,7 +373,8 @@ internal static partial class SemanticInjectors
             "        Game.GetMappinSystem():UnregisterMappin(interaction.pinID)\n",
             "    if not state and interaction.pinID then\n" +
             "        unindexPin(interaction)\n" +
-            "        Game.GetMappinSystem():UnregisterMappin(interaction.pinID)\n",
+            "        Game.GetMappinSystem():UnregisterMappin(interaction.pinID)\n" +
+            "        unindexPin(interaction)\n",
             "nativeInteractions togglePin unindex");
 
         worldText = ReplaceOnce(
@@ -374,21 +418,45 @@ internal static partial class SemanticInjectors
         // The same native player position and QuestsSystem reference must be
         // shared by manager and world on each due tick, with original getters
         // available when author code invokes world.update() independently.
-        worldText = RegexReplaceOnce(worldText,
-            @"(?m)^function world\.update\(\)\r?\n[ \t]*if (?:Game\.GetQuestsSystem\(\)|__gcetGetQuestsSystem\(\)):GetFactStr\(""nif_scene_active""\) == 1 then return end[^\r\n]*\r?\n\s*local posPlayer = GetPlayer\(\):GetWorldPosition\(\)\r?\n[ \t]*local playerForward = GetPlayer\(\):GetWorldForward\(\)",
-            "function world.update(player, posPlayer, playerForward, quests)\n" +
-            "    quests = quests or " + (world.Text.Contains("local function __gcetGetQuestsSystem()", StringComparison.Ordinal)
-                ? "__gcetGetQuestsSystem()" : "Game.GetQuestsSystem()") + "\n" +
-            "    if quests and quests:GetFactStr(\"nif_scene_active\") == 1 then return end\n" +
-            "    player = player or GetPlayer()\n" +
-            "    if not player then return end\n" +
-            "    posPlayer = posPlayer or player:GetWorldPosition()\n" +
-            "    if not posPlayer then return end\n" +
-            "    playerForward = playerForward or player:GetWorldForward()\n" +
-            "    if not playerForward then return end",
-            "nativeInteractions shared world position/forward/quest handle");
+        if (hasSceneIds)
+        {
+            var sceneGetter = world.Text.Contains("local function __gcetGetQuestsSystem()", StringComparison.Ordinal)
+                ? "__gcetGetQuestsSystem()" : "Game.GetQuestsSystem()";
+            worldText = ReplaceOnce(worldText, sceneIdBody,
+                sceneIdBody.Replace("function world.update()",
+                    "function world.update(player, posPlayer, playerForward, quests)\n" +
+                    "    quests = quests or " + sceneGetter + "\n" +
+                    "    if not quests then return end", StringComparison.Ordinal)
+                    .Replace("Game.GetQuestsSystem():GetFactStr(", "quests:GetFactStr(", StringComparison.Ordinal),
+                "nativeInteractions retain positive-ID scene cleanup");
+            worldText = ReplaceOnce(worldText,
+                "    local posPlayer = GetPlayer():GetWorldPosition()\n    local playerForward = GetPlayer():GetWorldForward()",
+                "    player = player or GetPlayer()\n" +
+                "    if not player then return end\n" +
+                "    posPlayer = posPlayer or player:GetWorldPosition()\n" +
+                "    if not posPlayer then return end\n" +
+                "    playerForward = playerForward or player:GetWorldForward()\n" +
+                "    if not playerForward then return end",
+                "nativeInteractions positive-ID shared world position/forward");
+        }
+        else
+        {
+            worldText = RegexReplaceOnce(worldText,
+                @"(?m)^function world\.update\(\)\r?\n[ \t]*if (?:Game\.GetQuestsSystem\(\)|__gcetGetQuestsSystem\(\)):GetFactStr\(""nif_scene_active""\) == 1 then return end[^\r\n]*\r?\n\s*local posPlayer = GetPlayer\(\):GetWorldPosition\(\)\r?\n[ \t]*local playerForward = GetPlayer\(\):GetWorldForward\(\)",
+                "function world.update(player, posPlayer, playerForward, quests)\n" +
+                "    quests = quests or " + (world.Text.Contains("local function __gcetGetQuestsSystem()", StringComparison.Ordinal)
+                    ? "__gcetGetQuestsSystem()" : "Game.GetQuestsSystem()") + "\n" +
+                "    if quests and quests:GetFactStr(\"nif_scene_active\") == 1 then return end\n" +
+                "    player = player or GetPlayer()\n" +
+                "    if not player then return end\n" +
+                "    posPlayer = posPlayer or player:GetWorldPosition()\n" +
+                "    if not posPlayer then return end\n" +
+                "    playerForward = playerForward or player:GetWorldForward()\n" +
+                "    if not playerForward then return end",
+                "nativeInteractions shared world position/forward/quest handle");
+        }
 
-        context.WriteCoordinator("nativeinteractions_engine_worker.lua", """
+        var coordinator = """
 -- G-CET semantic coordinator:nativeinteractions
 -- Single per-mod active/dormant state owner; no additional CET registration.
 local M = {}
@@ -458,7 +526,22 @@ function M.update(dt, mod, manager, world, sceneLaunchPending, getQuests)
     end
 end
 return M
-""");
+""";
+        coordinator = coordinator.Replace("\r\n", "\n", StringComparison.Ordinal);
+        if (hasSceneIds)
+        {
+            // Scene filtering is live gameplay work even during a scene.
+            // Keep the post-manager world reconciliation and do not read a
+            // forward vector until world.update proves it needs one.
+            coordinator = coordinator.Replace("quests:GetFactStr(\"nif_scene_active\") == 1",
+                    "quests:GetFactStr(\"nif_scene_active\") > 0", StringComparison.Ordinal)
+                .Replace("fullRate and not sceneActive", "fullRate", StringComparison.Ordinal);
+            coordinator = coordinator.Replace(
+                "        local forward = player:GetWorldForward()",
+                "        if sceneActive then\n            world.update(player, position, nil, quests)\n            return\n        end\n        local forward = player:GetWorldForward()",
+                StringComparison.Ordinal);
+        }
+        context.WriteCoordinator("nativeinteractions_engine_worker.lua", coordinator);
         context.Write(init, initText);
         context.Write(manager, managerText);
         context.Write(world, worldText);
@@ -517,3 +600,4 @@ return M
     /// This pass never retains widgets across callbacks or suppresses updates.
     /// </summary>
 }
+

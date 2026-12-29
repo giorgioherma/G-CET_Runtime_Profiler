@@ -27,7 +27,14 @@ $required = @(
     'Cron.Update(dt)',
     'self.quests = nil',
     'manager.dormantPhase = 0',
-    'world.pinInteractions = {}'
+    'world.pinInteractions = {}',
+    'nativeInteractions positive scene ID cleanup',
+    'active.interaction.owner.startFactID ~= activeSceneID',
+    'nativeInteractions retain positive-ID scene cleanup',
+    'if activeSceneID > 0 then',
+    'hasSceneIds ? "            resourceHelper.onUpdate()',
+    'world.update(player, position, nil, quests)',
+    'interaction.pinID.value == mappinID then return interaction end' 
 )
 foreach ($token in $required) {
     if (!$source.Contains($token)) { throw "NIF authoritative worker structure missing: $token" }
@@ -39,3 +46,4 @@ if ($source.Contains('local __gcetNifIdleWorldElapsed = 0.0')) {
     throw 'NIF obsolete inline cadence state reintroduced'
 }
 Write-Host 'NIF static worker ownership/phase/native-read regression: PASS (not end-to-end source validation)'
+
